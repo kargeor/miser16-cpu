@@ -1,258 +1,380 @@
-// Miser 16 CPU v4: a tiny two-stack CPU shaped around FPGA primitives.
-// Implements ISA 1.0 (approved Dec 25, 2026), specified in docs/ISA.md. Encodings that ISA.md reserves
-// do something here but are not part of the ISA; the assembler (miser16asm.py) refuses them.
+// =============================================================================
+// Miser 16 CPU  |  16-bit, two-stack FPGA processor  |  Core v1, ISA 1.0
+// =============================================================================
+// This file contains the entire CPU, including both one-bit ALU helpers.
+// Connect a synchronous instruction memory and a true dual-port data RAM.
+// Both data ports must be write-first. A write returns the new word on that
+// port at the same clock edge. Use one clock of read latency on all ports.
 //
-// 16-bit instructions, 16-bit datapath. One cycle per instruction unless I/O waits.
-// A load is two instructions: "ld"/"lda" issues the read, the next instruction
-// takes the word as Q. The top of the data stack (T) is the only datapath
-// register. Everything else lives in block RAM outside this module:
-//   - instruction memory: synchronous read, address = next PC (no fetch stage)
-//   - data RAM, true dual port, synchronous read, write-first on both ports:
-//       port 1 holds the data stack and only ever writes T
-//       port 2 holds the return stack and serves loads/stores
-// Invariants at the start of every cycle:
-//   i_data  == instruction at pc
-//   s_rdata == NOS (second item of the data stack)
-//   m_rdata == top of return stack, or the loaded word right after a load issue
+// Each instruction reads the current operands and drives the NEXT addresses.
+// At the rising edge the CPU updates its registers and the memories deliver
+// the next instruction and operands. Even a taken branch needs just one clock.
 //
-// The datapath is three LUT layers per bit on LUT6 parts:
-//   L   = f(lsel[2:0], T[i], N[i], Q[i])   one LUT6: T, N, Q, and, or, xor, not
-//   ADD = N +/- T                          one LUT + carry chain
-//   T'  = 4:1 of {L, ADD, SHR, LIT}         one LUT6
+// ISA notation used in the comments and in docs/ISA.md
+//   T   stack_top      Top of the data stack, held in a register
+//   N   stack_second   Next word down, supplied by data RAM port 1
+//   R   m_rdata        Top of the return stack when port 2 serves that stack
+//   Q   read_operand   Normally R, also carries load and multiply results
+//   A   address_reg    Optional address register with post-increment
+//   C   carry          Optional carry flag for multiword arithmetic
+//
+// The assembler checks reserved encodings and operand hazards. The core
+// assumes a legal instruction stream and spends no logic trapping violations.
+
 `default_nettype none
 module miser16cpu #(
-  parameter PW        = 9,  // program counter width: 512 instructions = one M10K
-  parameter AW        = 9,  // data RAM address width: 512 words = one M10K
+  parameter PW        = 9,  // program counter width (9 to 12 bits, 512 instructions by default)
+  parameter AW        = 9,  // data RAM address width (9 to 16 bits, 512 words by default)
   parameter SPW       = 5,  // data stack depth = 2**SPW
   parameter RPW       = 5,  // return stack depth = 2**RPW
   parameter HAS_A     = 1,  // address register A with @+, a! and jna
   parameter HAS_CARRY = 1,  // carry flag with +c and -c for multi-word math
-  parameter IO_WRITE  = 1,  // stores with T[15] = 1 go to the I/O bus, not RAM
-  parameter IO_READ   = 0,  // loads with T[15] = 1 read io_rdata
+  parameter IO_WRITE  = 1,  // stores with T[15] = 1 go to the I/O bus
+  parameter IO_READ   = 0,  // ld with T[15] = 1 reads io_rdata
   parameter IO_WAIT   = 0,  // io_ready low stalls an I/O access
   parameter MUL       = 0,  // 1 enables 16x16 multiply (mul / mulh)
-  parameter SEED      = 0   // unused; lets measure.py vary Yosys runs
+  parameter SEED      = 0   // retained for synthesis experiments, no hardware effect
 ) (
-  input  wire          clk,
-  input  wire          rst,
-  // instruction memory
+  input wire clk,
+  input wire rst,  // active high, sampled on the rising edge
+
+  // Instruction memory
   output wire [PW-1:0] i_addr,
   input  wire [  15:0] i_data,
-  // data RAM port 1: data stack
+
+  // Data RAM port 1 (data stack)
   output wire [AW-1:0] s_addr,
   output wire [  15:0] s_wdata,
   output wire          s_we,
   input  wire [  15:0] s_rdata,
-  // data RAM port 2: return stack, loads and stores
+
+  // Data RAM port 2 (return stack, loads and stores)
   output wire [AW-1:0] m_addr,
   output wire [  15:0] m_wdata,
   output wire          m_we,
   input  wire [  15:0] m_rdata,
-  // I/O bus (addresses 0x8000-0xFFFF; only the options you enable are used)
-  output wire [  14:0] io_addr,
-  output wire [  15:0] io_wdata,
-  output wire          io_we,
-  output wire          io_re,
-  input  wire [  15:0] io_rdata,
-  input  wire          io_ready
+
+  // I/O bus (addresses 0x8000-0xFFFF when enabled)
+  output wire [14:0] io_addr,
+  output wire [15:0] io_wdata,
+  output wire        io_we,
+  output wire        io_re,
+  input  wire [15:0] io_rdata,
+  input  wire        io_ready
 );
 
-  localparam W = 16, RW = 16;
-  reg [W-1:0] T;
+  // ---------------------------------------------------------------------------
+  // Core registers and stack pointers
+  // ---------------------------------------------------------------------------
+  // The pointers index circular regions of data RAM. sp points to N because
+  // T lives here in the core. rsp points directly to R in RAM.
+  localparam WORD_BITS = 16, RAM_BITS = 16;
+  reg [WORD_BITS-1:0] stack_top;
   reg [PW-1:0] pc;
   reg [SPW-1:0] sp;
   reg [RPW-1:0] rsp;
-  reg io_pend;  // previous instruction issued an I/O load
-  reg [AW-1:0] A;  // address register (if HAS_A)
+  reg io_read_pending;
+  reg [AW-1:0] address_reg;
 
-  // ---------------- decode ----------------
-  wire [15:0] ir = i_data;
-  wire is_lit = ir[15];  // 1iii iiii iiii iiii : push sext(imm15)
-  wire is_br = ir[15:14] == 2'b00;  // 00bb tttt tttt tttt : 12-bit target
-  wire is_jmp = is_br && ir[13:12] == 2'b00;
-  wire is_jz = is_br && ir[13:12] == 2'b01;  // pop; jump if it was 0
-  wire is_call = is_br && ir[13:12] == 2'b10;
-  wire is_jna = is_br && ir[13:12] == 2'b11;  // jump if A != R
+  // ---------------------------------------------------------------------------
+  // Instruction decode
+  // ---------------------------------------------------------------------------
+  //   1iii iiii iiii iiii        Push a signed 15-bit literal
+  //   00bb tttt tttt tttt        Branch to a 12-bit target
+  //   01z ss lll r dd S L P N a  ALU with stack and memory controls (z = 0)
+  //
+  // For example, XOR (16'h4560) selects logic (ss=00), XOR (lll=101) and
+  // pop (dd=11). The result replaces T as the stack drops the consumed N.
+  wire [15:0] instruction = i_data;
+  wire is_literal = instruction[15];
+  wire is_branch = instruction[15:14] == 2'b00;
+  wire is_jmp = is_branch && instruction[13:12] == 2'b00;
+  wire is_jz = is_branch && instruction[13:12] == 2'b01;  // always pop, jump if old T was zero
+  wire is_call = is_branch && instruction[13:12] == 2'b10;
+  wire is_jna = is_branch && instruction[13:12] == 2'b11;  // jump if A != R
 
-  wire is_alu = ir[15:14] == 2'b01;  // 01- ss lll r dd S L P N a
-  wire [1:0] tsel = ir[12:11];  // 00 L, 01 ADD, 10 SHR, 11 FLAG
-  wire [2:0] lfn = ir[10:8];
-  wire ret = is_alu && ir[7];
-  wire [1:0] dsp = ir[6:5];  // 00 -, 01 push T, 10 T over NOS, 11 pop
+  wire is_alu = instruction[15:14] == 2'b01;
+  wire [1:0] alu_group = instruction[12:11];  // 00 logic, 01 add, 10 shift right, 11 compare
+  wire [2:0] alu_function = instruction[10:8];  // meaning depends on the group
+  wire is_return = is_alu && instruction[7];
+  wire [1:0] stack_action = instruction[6:5];  // 00 hold, 01 push T, 10 overwrite N with T, 11 pop
 
-  wire sbit = is_alu && ir[4];
-  wire lbit = is_alu && ir[3];
-  wire st = sbit && !lbit;  // mem[T] <= NOS
-  wire ld = lbit && !sbit;  // T <= mem[T or A], 2 cycles
-  wire mul_iss = (MUL == 1) && sbit && lbit && ir[0];  // mul / mulh: P <= T * N
-  wire aset = HAS_A && sbit && lbit && !((MUL == 1) && ir[0]);  // a!: A <= T
-  wire amode = HAS_A && ir[0];  // load through A, then A <= A + 1
-  wire rpop = is_alu && ir[2] && !((MUL == 1) && sbit && lbit && ir[0]);  // drop return stack
-  wire rpush = is_alu && ir[1];  // push NOS onto return stack
-  wire stall = 1'b0;  // loads are two instructions: issue, then use Q
-  wire flag_op = is_alu && tsel == 2'b11;
+  // S and L together encode a! or multiply. For mul/mulh, bit 2 selects
+  // the low/high product half and loses its usual return-stack pop meaning.
+  wire store_bit = is_alu && instruction[4];
+  wire load_bit = is_alu && instruction[3];
+  wire is_store = store_bit && !load_bit;  // store N at address T
+  wire is_load = load_bit && !store_bit;  // issue a read for the next instruction's Q
+  wire mul_issue = (MUL == 1) && store_bit && load_bit && instruction[0];
+  wire set_address = HAS_A && store_bit && load_bit && !((MUL == 1) && instruction[0]);
+  wire address_mode = HAS_A && instruction[0];  // lda reads through A and increments it
+  wire pop_return_bit = is_alu && instruction[2] && !((MUL == 1) && store_bit && load_bit && instruction[0]);
+  wire push_return_bit = is_alu && instruction[1];  // push N onto the return stack
+  wire stall = 1'b0;  // issuing a RAM load never stalls the CPU
+  wire is_compare = is_alu && alu_group == 2'b11;
 
-  // ---------------- I/O ----------------
-  wire io_sel = T[15];
-  wire io_w = IO_WRITE && st && io_sel;  // store to I/O
-  wire io_r = IO_READ && io_pend;  // instruction after an I/O load issue
-  wire hold = IO_WAIT && (io_w || io_r) && !io_ready;  // wait state: freeze
-  assign io_addr  = T[14:0];
+  // ---------------------------------------------------------------------------
+  // I/O requests and wait states
+  // ---------------------------------------------------------------------------
+  // A store requests I/O immediately. An I/O load leaves its address in T,
+  // then asserts io_re while the following instruction uses the reply.
+  // During a wait the request stays asserted. The CPU holds its state and
+  // suppresses RAM writes until the device accepts the transfer.
+  wire io_selected = stack_top[15];
+  wire io_write = IO_WRITE && is_store && io_selected;
+  wire io_read = IO_READ && io_read_pending;
+  wire hold = IO_WAIT && (io_write || io_read) && !io_ready;
+  assign io_addr  = stack_top[14:0];
   assign io_wdata = s_rdata[15:0];
-  assign io_we    = !rst && io_w;
-  assign io_re    = !rst && io_r;
+  assign io_we    = !rst && io_write;
+  assign io_re    = !rst && io_read;
 
-  // L function select: 0 T, 1 N, 2 Q, 3 N&T, 4 N|T, 5 N^T, 6 ~T, 7 zero
-  wire [2:0] lsel = (is_alu && !stall) ? (flag_op ? 3'd7 : lfn) : is_jz ? 3'd1 : 3'd0;
-  // final select: 0 L, 1 ADD, 2 SHR, 3 LIT
-  wire [1:0] fsel = is_lit ? 2'd3 : (is_alu && !stall && !flag_op) ? tsel : 2'd0;
+  // ---------------------------------------------------------------------------
+  // Shared ALU controls and operands
+  // ---------------------------------------------------------------------------
+  // Decode once for all 16 bits. A branch passes T through, except jz,
+  // which selects N to pop the condition. Comparisons select zero here
+  // and insert their Boolean result in bit 0 after the result mux.
+  wire [2:0] logic_select = (is_alu && !stall) ? (is_compare ? 3'd7 : alu_function) : is_jz ? 3'd1 : 3'd0;
+  wire [1:0] result_select = is_literal ? 2'd3 : (is_alu && !stall && !is_compare) ? alu_group : 2'd0;
 
-  wire [W-1:0] N = s_rdata[W-1:0];
-  reg [31:0] P;  // product register (MUL = 1), read through Q next instruction
-  reg mul_pend, mul_hi;
-  wire [W-1:0] Q = io_r ? io_rdata : ((MUL == 1) && mul_pend) ? (mul_hi ? P[31:16] : P[15:0]) : m_rdata[W-1:0];
+  // Q usually comes from port 2. After ld/lda it carries the loaded word.
+  // For example, the assembler expands @ into ld (issue) then qr (T = Q).
+  // With IO_READ or MUL disabled, synthesis removes the corresponding path.
+  wire [WORD_BITS-1:0] stack_second = s_rdata[WORD_BITS-1:0];
+  reg [31:0] product;
+  reg mul_pending, mul_high;
+  wire [WORD_BITS-1:0] read_operand = io_read ? io_rdata : ((MUL == 1) && mul_pending) ?
+      (mul_high ? product[31:16] : product[15:0]) : m_rdata[WORD_BITS-1:0];
 
-  // ---------------- datapath ----------------
-  wire sub = lfn[0];  // flag ops are encoded with lfn[0] = 1 (N-T)
-  reg C;  // carry flag (if HAS_CARRY)
-  wire cin = (HAS_CARRY && tsel == 2'b01 && lfn[1]) ? C : sub;  // +c, -c
-  wire [W:0] sum = {1'b0, N} + {1'b0, T ^ {W{sub}}} + {{W{1'b0}}, cin};
-  wire ult = !sum[W];
-  wire slt = (N[W-1] ^ T[W-1]) ? N[W-1] : sum[W-1];
-  wire tz = ~|T;
-  reg flag;
+  // ---------------------------------------------------------------------------
+  // Arithmetic and comparisons
+  // ---------------------------------------------------------------------------
+  // One extra bit captures carry out. N - T uses N + ~T + 1, so a carry
+  // means no borrow. The +c and -c instructions feed the saved carry back in.
+  wire subtract = alu_function[0];  // also set for every comparison
+  reg carry;
+  wire carry_in = (HAS_CARRY && alu_group == 2'b01 && alu_function[1]) ? carry : subtract;
+  wire [WORD_BITS:0]
+      sum = {1'b0, stack_second} + {1'b0, stack_top ^ {WORD_BITS{subtract}}} + {{WORD_BITS{1'b0}}, carry_in};
+
+  // For signed comparisons with opposite signs, the negative operand is
+  // smaller. Using the sign of N - T would give the wrong answer on overflow.
+  wire unsigned_less = !sum[WORD_BITS];
+  wire signed_less = (stack_second[WORD_BITS-1] ^ stack_top[WORD_BITS-1]) ? stack_second[WORD_BITS-1] :
+      sum[WORD_BITS-1];
+  wire top_is_zero = ~|stack_top;
+  reg compare_flag;
   always @*
-    case (lfn[2:1])
-      2'd0:    flag = slt;  // N < T signed
-      2'd1:    flag = ult;  // N < T unsigned
-      2'd2:    flag = tz;  // T == 0
-      default: flag = !tz;
+    case (alu_function[2:1])
+      2'd0:    compare_flag = signed_less;  // N < T signed
+      2'd1:    compare_flag = unsigned_less;  // N < T unsigned
+      2'd2:    compare_flag = top_is_zero;  // T == 0
+      default: compare_flag = !top_is_zero;
     endcase
 
-  wire [W-1:0] lit = {{(W > 15 ? W - 15 : 1) {ir[14]}}, ir[14:0]};
-  wire shr_top = lfn[0] & T[W-1];  // arithmetic or logical
+  // ---------------------------------------------------------------------------
+  // Parallel ALU bit slices
+  // ---------------------------------------------------------------------------
+  // A literal copies bit 14 into bit 15. A right shift fills bit 15 with
+  // zero for a logical shift or the old sign bit for an arithmetic shift.
+  wire [WORD_BITS-1:0] literal = {{(WORD_BITS > 15 ? WORD_BITS - 15 : 1) {instruction[14]}}, instruction[14:0]};
+  wire shift_fill = alu_function[0] & stack_top[WORD_BITS-1];
 
-  wire [W-1:0] T_sl;
-  genvar gi;
+  // Before simulation or synthesis, Verilog expands this generate loop
+  // into slice[0] through slice[15]. All 16 copies work in parallel. Each
+  // has a private logic_bit and drives one result bit. They share one adder.
+  //
+  //   T, N, Q bits --> logic function --+
+  //   sum bit --------------------------+--> result mux --> slice_result[bit_index]
+  //   shift bit ------------------------+
+  //   literal bit ----------------------+
+  //
+  // bit_index is a constant in each copy. For a right shift, slice[0] takes
+  // T[1] and slice[15] takes shift_fill. The modulo keeps the unused index
+  // in range in the last slice. All shift connections are fixed wires.
+  wire [WORD_BITS-1:0] slice_result;
+  genvar bit_index;
   generate
-    for (gi = 0; gi < W; gi = gi + 1) begin : slice
-      wire l;
-      miser16_lfn u_l (
-        .sel(lsel),
-        .t  (T[gi]),
-        .n  (N[gi]),
-        .q  (Q[gi]),
-        .o  (l)
+    for (bit_index = 0; bit_index < WORD_BITS; bit_index = bit_index + 1) begin : slice
+      wire logic_bit;
+      miser16_logic_function u_logic (
+        .select_code(logic_select),
+        .top_bit    (stack_top[bit_index]),
+        .second_bit (stack_second[bit_index]),
+        .read_bit   (read_operand[bit_index]),
+        .out        (logic_bit)
       );
-      miser16_fmux u_f (
-        .sel(fsel),
-        .l  (l),
-        .a  (sum[gi]),
-        .s  (gi == W - 1 ? shr_top : T[(gi+1)%W]),
-        .k  (lit[gi]),
-        .o  (T_sl[gi])
+
+      miser16_result_mux u_result (
+        .select_code(result_select),
+        .logic_bit  (logic_bit),
+        .sum_bit    (sum[bit_index]),
+        .shift_bit  (bit_index == WORD_BITS - 1 ? shift_fill : stack_top[(bit_index+1)%WORD_BITS]),
+        .literal_bit(literal[bit_index]),
+        .out        (slice_result[bit_index])
       );
     end
   endgenerate
-  wire [W-1:0] T_next = {T_sl[W-1:1], (flag_op && !stall) ? flag : T_sl[0]};
 
-  // ---------------- data stack: port 1 ----------------
-  wire d_push = (is_lit) || (is_alu && dsp == 2'b01);
-  wire d_pop = is_jz || (is_alu && dsp == 2'b11);
-  wire d_replace = is_alu && dsp == 2'b10;
-  // One adder increments, decrements or holds the stack pointer.
-  wire [SPW-1:0] sp_next = sp + {{(SPW - 1) {d_pop && !hold}}, (d_push || d_pop) && !hold};
+  // A comparison returns the 16-bit value 0 or 1. The upper bits are
+  // already zero, so only the low bit needs a separate selection.
+  wire [WORD_BITS-1:0] next_stack_top = {
+    slice_result[WORD_BITS-1:1], (is_compare && !stall) ? compare_flag : slice_result[0]
+  };
+
+  // ---------------------------------------------------------------------------
+  // Data RAM port 1  |  Data stack
+  // ---------------------------------------------------------------------------
+  // The high address bits are all ones, placing this stack at the top of RAM.
+  // A push writes old T at sp+1. Write-first RAM makes that word the next N.
+  // A pop reads sp-1. A swap writes T over N without moving the pointer.
+  wire data_push = (is_literal) || (is_alu && stack_action == 2'b01);
+  wire data_pop = is_jz || (is_alu && stack_action == 2'b11);
+  wire data_replace = is_alu && stack_action == 2'b10;
+
+  // The addend is +1 on push, all ones (-1) on pop and zero otherwise.
+  // Keeping only SPW bits gives circular wraparound for free.
+  wire [SPW-1:0] sp_next = sp + {{(SPW - 1) {data_pop && !hold}}, (data_push || data_pop) && !hold};
   assign s_addr  = {{(AW - SPW) {1'b1}}, sp_next};
-  assign s_wdata = {{(RW - W) {1'b0}}, T};
-  assign s_we    = !rst && !stall && !hold && (d_push || d_replace);
+  assign s_wdata = {{(RAM_BITS - WORD_BITS) {1'b0}}, stack_top};
+  assign s_we    = !rst && !stall && !hold && (data_push || data_replace);
 
-  // ---------------- return stack + memory: port 2 ----------------
-  wire r_push = is_call || rpush;
-  wire r_pop = ret || rpop;
-  wire [RPW-1:0] rsp_next = rsp + {{(RPW - 1) {r_pop && !r_push && !hold}}, (r_push || r_pop) && !hold};
-  wire [PW-1:0] pc_inc = pc + 1'b1;
-  wire use_T_addr = st || (ld && !amode);
-  wire use_A_addr = ld && amode;
-  assign m_addr = use_T_addr ? T[AW-1:0] : use_A_addr ? A : {{(AW - RPW) {1'b0}}, rsp_next};
-  assign m_we   = !rst && !stall && !hold && ((st && !(IO_WRITE && io_sel)) || r_push);
-  wire [RW-1:0] n_ext = {{(RW - W) {1'b0}}, N};
+  // ---------------------------------------------------------------------------
+  // Data RAM port 2  |  Return stack, loads and stores
+  // ---------------------------------------------------------------------------
+  // The return stack starts at address zero. Normally port 2 fetches the
+  // next R. A load or store borrows the port for one cycle, using T or A.
+  // The ISA forbids return and jna immediately after a load, store or
+  // multiply. After a store the next instruction must also avoid reading Q.
+  wire return_push = is_call || push_return_bit;
+  wire return_pop = is_return || pop_return_bit;
+  wire [RPW-1:0]
+      rsp_next = rsp + {{(RPW - 1) {return_pop && !return_push && !hold}}, (return_push || return_pop) && !hold};
+
+  wire [PW-1:0] sequential_pc = pc + 1'b1;
+  wire use_top_address = is_store || (is_load && !address_mode);
+  wire load_from_address_reg = is_load && address_mode;
+  assign m_addr = use_top_address ? stack_top[AW-1:0] :
+      load_from_address_reg ? address_reg : {{(AW - RPW) {1'b0}}, rsp_next};
+  assign m_we = !rst && !stall && !hold && ((is_store && !(IO_WRITE && io_selected)) || return_push);
+
+  // This generate-if selects one wiring layout at elaboration, when the
+  // widths are known. At run time is_call chooses the data source.
+  // Stores and n>r write N, while calls save PC + 1.
+  //
+  // With PW = 9, a return reads only bits [8:0]. Wiring [15:9] directly
+  // to N saves seven muxes. Software must ignore those upper bits on a call.
+  // All ISA 1.0 PC widths use this layout. The else branch avoids an empty
+  // bit range if the PC ever grows to a full RAM word.
+  wire [RAM_BITS-1:0] store_data = {{(RAM_BITS - WORD_BITS) {1'b0}}, stack_second};
   generate
-    if (RW > PW) assign m_wdata = {n_ext[RW-1:PW], is_call ? pc_inc : n_ext[PW-1:0]};
-    else assign m_wdata = is_call ? pc_inc : n_ext;
+    if (RAM_BITS > PW) assign m_wdata = {store_data[RAM_BITS-1:PW], is_call ? sequential_pc : store_data[PW-1:0]};
+    else assign m_wdata = is_call ? sequential_pc : store_data;
   endgenerate
 
-  // ---------------- program counter ----------------
-  wire a_ne_r = HAS_A && (A != m_rdata[AW-1:0]);
-  wire take = is_jmp || is_call || (is_jz && tz) || (is_jna && a_ne_r);
-  wire [PW-1:0] ret_addr = m_rdata[PW-1:0];
-  wire [PW-1:0] pc_next = (stall || hold) ? pc : take ? ir[PW-1:0] : ret ? ret_addr : pc_inc;
+  // ---------------------------------------------------------------------------
+  // Next instruction address
+  // ---------------------------------------------------------------------------
+  // Drive the instruction memory directly from pc_next. A return can use
+  // the current R as its target while port 2 fetches the previous stack entry.
+  wire address_differs = HAS_A && (address_reg != m_rdata[AW-1:0]);
+  wire branch_taken = is_jmp || is_call || (is_jz && top_is_zero) || (is_jna && address_differs);
+  wire [PW-1:0] return_address = m_rdata[PW-1:0];
+  wire [PW-1:0] pc_next = (stall || hold) ? pc :
+      branch_taken ? instruction[PW-1:0] : is_return ? return_address : sequential_pc;
   assign i_addr = rst ? {PW{1'b0}} : pc_next;
 
+  // ---------------------------------------------------------------------------
+  // Rising edge  |  Commit the instruction
+  // ---------------------------------------------------------------------------
+  // Reset fetches address zero, clears the pointers and cancels pending
+  // results. T, A, C and the product have no defined reset value. The reset
+  // gates on the output ports suppress writes and I/O during reset.
   always @(posedge clk) begin
-    if (!hold) T <= T_next;
-    if (HAS_CARRY && is_alu && !stall && !hold && tsel == 2'b01) C <= sum[W];
+    if (!hold) stack_top <= next_stack_top;
+    if (HAS_CARRY && is_alu && !stall && !hold && alu_group == 2'b01) carry <= sum[WORD_BITS];
+
     if (rst) begin
-      pc       <= 0;
-      sp       <= 0;
-      rsp      <= 0;
-      io_pend  <= 1'b0;
-      mul_pend <= 1'b0;
+      pc              <= 0;
+      sp              <= 0;
+      rsp             <= 0;
+      io_read_pending <= 1'b0;
+      mul_pending     <= 1'b0;
     end else begin
       pc  <= pc_next;
       sp  <= sp_next;
       rsp <= rsp_next;
-      if (!hold) io_pend <= IO_READ && ld && !amode && io_sel;
-      if (MUL == 1 && !hold) mul_pend <= mul_iss;
+
+      // Keep the pending result available across any I/O wait cycles.
+      if (!hold) io_read_pending <= IO_READ && is_load && !address_mode && io_selected;
+      if (MUL == 1 && !hold) mul_pending <= mul_issue;
     end
-    if (MUL == 1 && mul_iss && !hold) begin
-      P      <= T * N;
-      mul_hi <= ir[2];
+
+    if (MUL == 1 && mul_issue && !hold) begin
+      product  <= stack_top * stack_second;
+      mul_high <= instruction[2];
     end
+
+    // lda used the old A on port 2. Advance A for the next access.
     if (HAS_A && !hold) begin
-      if (aset) A <= T[AW-1:0];
-      else if (ld && amode) A <= A + 1'b1;
+      if (set_address) address_reg <= stack_top[AW-1:0];
+      else if (is_load && address_mode) address_reg <= address_reg + 1'b1;
     end
   end
 endmodule
 `default_nettype wire
 
-// One LUT6 per bit: the logic function of T, N and Q picked by sel.
+// =============================================================================
+// One-bit logic function (LFN)
+// =============================================================================
+// LFN means "logic function". For the logic group, instruction bits [10:8]
+// select one of the eight rows below. Three operand bits and three select
+// bits fit in one six-input lookup table (LUT6).
+//
+// Both helpers are combinational. Each case assigns out on every path.
+// keep_hierarchy helps Yosys keep the shared decode outside the bit slices.
 (* keep_hierarchy *)
-module miser16_lfn (
-  input  wire [2:0] sel,
-  input  wire       t,
-  input  wire       n,
-  input  wire       q,
-  output reg        o
+module miser16_logic_function (
+  input  wire [2:0] select_code,
+  input  wire       top_bit,
+  input  wire       second_bit,
+  input  wire       read_bit,
+  output reg        out
 );
   always @*
-    case (sel)
-      3'd0:    o = t;
-      3'd1:    o = n;
-      3'd2:    o = q;
-      3'd3:    o = n & t;
-      3'd4:    o = n | t;
-      3'd5:    o = n ^ t;
-      3'd6:    o = ~t;
-      default: o = 1'b0;
+    case (select_code)
+      3'd0:    out = top_bit;
+      3'd1:    out = second_bit;
+      3'd2:    out = read_bit;
+      3'd3:    out = second_bit & top_bit;
+      3'd4:    out = second_bit | top_bit;
+      3'd5:    out = second_bit ^ top_bit;
+      3'd6:    out = ~top_bit;
+      default: out = 1'b0;  // 111 also supplies the zeros for comparisons
     endcase
 endmodule
 
-// One LUT6 per bit: 4:1 choice of logic, add, shift-right and literal.
+// =============================================================================
+// One-bit result multiplexer (FMUX)
+// =============================================================================
+// The final multiplexer chooses the source of one bit of the new T.
+// Four data bits plus two select bits fit in another LUT6. The logic
+// function and the adder run in parallel ahead of this choice.
 (* keep_hierarchy *)
-module miser16_fmux (
-  input  wire [1:0] sel,
-  input  wire       l,
-  input  wire       a,
-  input  wire       s,
-  input  wire       k,
-  output reg        o
+module miser16_result_mux (
+  input  wire [1:0] select_code,
+  input  wire       logic_bit,
+  input  wire       sum_bit,
+  input  wire       shift_bit,
+  input  wire       literal_bit,
+  output reg        out
 );
   always @*
-    case (sel)
-      2'd0:    o = l;
-      2'd1:    o = a;
-      2'd2:    o = s;
-      default: o = k;
+    case (select_code)
+      2'd0:    out = logic_bit;
+      2'd1:    out = sum_bit;
+      2'd2:    out = shift_bit;
+      default: out = literal_bit;
     endcase
 endmodule

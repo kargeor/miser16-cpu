@@ -1,0 +1,303 @@
+# Miser 16 CPU
+
+A 16-bit FPGA CPU that refuses to spend a single unnecessary LUT!
+
+**One Verilog file. No dependencies.** [`miser16cpu.v`](miser16cpu.v) contains the entire CPU,
+including both LUT helpers. It uses plain Verilog-2001 with no includes, generated files or vendor IP.
+
+Miser keeps the top of the stack in a register and lets the FPGA's block RAM supply the other operands.
+The default core executes each instruction in **one clock**, including taken branches.
+
+## Inside the CPU
+
+The CPU computes three addresses in parallel. On the next clock, instruction RAM and the two
+ports of data RAM deliver an instruction and two operands. Both memories are external to the
+core and shown in green. The optional I/O and multiply paths are in yellow.
+
+```mermaid
+flowchart TB
+    accTitle: Miser 16 CPU instruction and data paths
+    accDescr: The next PC addresses instruction memory. Two ports of one data RAM supply the return or load operand and the second stack word. Four parallel result paths feed the top-of-stack register.
+
+    PC["Next PC<br/>step, jump, return"] -->|i_addr| I
+    MW["Write data<br/>N or PC + 1"] -->|m_wdata| RAM
+    MA["Address mux<br/>next RSP, T or A"] -->|m_addr| RAM
+    SA["Next SP<br/>±1 or hold"] -->|s_addr| RAM
+    T["T · stack top<br/>16-bit register"] -->|s_wdata| RAM
+
+    I[("Instruction RAM · 512 × 16<br/>Single read port<br/>Instruction fetch")]
+    RAM[("Data RAM · 512 × 16<br/>Port 1 · data stack<br/>Port 2 · return stack + data")]
+
+    I -->|i_data| D["Decode<br/>16-bit word"]
+    D -.-> PC
+    RAM -->|m_rdata| Q["Q · operand mux"]
+    OPT["I/O read or<br/>product half"] -.-> Q
+    RAM -->|"s_rdata = N"| NT["Stack operands<br/>N and T"]
+    T --> NT
+
+    D --> LIT["Literal<br/>sign extend"]
+    Q --> L["Logic LUT<br/>T, N, Q"]
+    NT --> L
+    NT --> ADD["N ± T<br/>carry chain"]
+    NT --> SHR["Shift T right<br/>sign or zero fill"]
+    F["4-to-1 result select<br/>flag override on bit 0"]
+    D -.->|select| F
+    D -.->|function| L
+    LIT --> F
+    L --> F
+    ADD --> F
+    SHR --> F
+    F --> NEXT["Next T · 16 bits"]
+
+    classDef ram fill:#d4f4ed,stroke:#168374,color:#0a493e,stroke-width:1.5px
+    classDef ctl fill:#ede9fe,stroke:#8067c6,color:#352668
+    classDef alu fill:#e3efff,stroke:#4982c8,color:#123866
+    classDef operand fill:#173b5e,stroke:#68a3d7,color:#fff
+    classDef opt fill:#fff2cc,stroke:#cb872c,color:#683e07,stroke-dasharray:4 3
+    class I,RAM ram
+    class PC,D,MA,SA,MW ctl
+    class L,ADD,SHR,LIT,F alu
+    class NT,T,Q,NEXT operand
+    class OPT opt
+```
+
+**Fetch.** The CPU sends the *next* program counter (`PC`) to instruction memory while it
+executes the current instruction. A taken jump puts the target on `i_addr` in time for the
+next clock, so there is no extra cycle to fetch the target.
+
+**Execute.** Each logic LUT takes one bit from each of three operands (`T`, `N` and `Q`) plus
+three select bits. That fills a six-input LUT exactly. The adder runs in parallel. A second
+LUT per bit chooses the logic result, sum, shift or literal. For comparisons, the CPU clears
+the upper bits and puts the answer in bit 0.
+
+## Two stacks, one RAM
+
+The **data stack** holds the numbers the CPU works on. The **return stack** remembers where
+to resume after a call. Each has its own pointer and RAM port, so the CPU can pop both on the
+same clock.
+
+### Push, add and drop
+
+Push `7`, `9` and `40` in that order. Read the four snapshots from left to right.
+The **top** of each stack is the dark blue register `T`. The green words live in RAM,
+with `N` immediately below `T`. The dashed box shows the stack pointer `SP`.
+
+```mermaid
+block-beta
+    columns 7
+    space:2 t1["T = 2"] space:4
+    t0["T = 40"] space n1["N = 40"] space t2["T = 42"] space:2
+    n0["N = 9"] push<["Push 2"]>(right) o1["9"] plus<["Add"]>(right) n2["N = 9"] pop<["Drop"]>(right) t3["T = 9"]
+    b0["7"] space b1["7"] space b2["7"] space n3["N = 7"]
+    s0["Start · SP = 3"] space s1["SP = 4"] space s2["SP = 3"] space s3["SP = 2"]
+
+    classDef tos fill:#173b5e,stroke:#68a3d7,color:#ffffff
+    classDef ram fill:#d4f4ed,stroke:#168374,color:#0a493e
+    classDef ptr fill:#ede9fe,stroke:#8067c6,color:#352668,stroke-dasharray:4 3
+    classDef op fill:#e3efff,stroke:#4982c8,color:#123866
+    classDef older fill:#ecfaf5,stroke:#82bfb2,color:#0a493e
+    class t0,t1,t2,t3 tos
+    class n0,n1,n2,n3 ram
+    class b0,b1,b2,o1 older
+    class s0,s1,s2,s3 ptr
+    class push,plus,pop op
+```
+
+1. **Push 2.** The CPU saves 40 in RAM and puts 2 in `T`. Now `N` is 40.
+2. **Add.** The CPU replaces 40 and 2 with their sum, 42. The next word down, 9, becomes `N`.
+3. **Drop.** The CPU discards 42. Now 9 is on top and 7 is just below it.
+
+Watch the 7 at the bottom. It stays in the same RAM slot throughout. Only the push
+writes RAM. Both add and drop decrement `SP` and update `T` without shifting any words in RAM.
+
+### Where the stacks live
+
+| Default data RAM | Words | Use |
+|---|---:|---|
+| `0x1E0–0x1FF` | 32 | Data stack below the top register, addressed by `SP` on port 1 |
+| `0x020–0x1DF` | 448 | Program data, accessed through port 2 |
+| `0x000–0x01F` | 32 | Return stack, addressed by `RSP` on port 2 |
+
+Both pointers start at zero and wrap within their own 32-word regions. A push past the
+limit overwrites the oldest entry. Keep ordinary loads and stores in the 448-word middle region.
+
+### Add and return in one clock
+
+Start again with empty stacks. Push `40`, then `2`. Now `T` holds 2 and `SP` is 2,
+so port 1 reads 40 from `0x1E0 + 2`.
+The next instruction, `call 6` at address 2, saves the return address (`PC + 1 = 3`) in
+return stack slot 1 and jumps to address 6. The top of the return stack is called `R`.
+
+The routine consists of one instruction, **`+.ret`**. Both rows in the diagram happen together.
+
+```mermaid
+flowchart LR
+    accTitle: The data and return stacks during an add and return
+    accDescr: The data stack holds 2 above 40. The return stack holds address 3. One clock places 42 in T and 3 in the program counter. Both stack pointers decrease by one.
+    subgraph DS["Data stack"]
+        T["T = 2 · top register"]
+        N["N = 40 · RAM 0x1E2"]
+    end
+    subgraph RS["Return stack"]
+        R["R = 3 · RAM 0x001"]
+    end
+    T --> SUM["Add N + T<br/>SP 2 → 1"]
+    N --> SUM
+    R --> POP["Return to R<br/>RSP 1 → 0"]
+    SUM --> TR["T = 42<br/>New stack top"]
+    POP --> PC["PC = 3<br/>Next instruction"]
+    classDef ram fill:#d4f4ed,stroke:#168374,color:#0a493e,stroke-width:1.5px
+    classDef ctl fill:#ede9fe,stroke:#8067c6,color:#352668
+    classDef alu fill:#e3efff,stroke:#4982c8,color:#123866
+    classDef operand fill:#173b5e,stroke:#68a3d7,color:#fff
+    class N,R ram
+    class POP ctl
+    class SUM alu
+    class T,TR,PC operand
+    style DS fill:none,stroke:#168374,stroke-dasharray:5 4
+    style RS fill:none,stroke:#8067c6,stroke-dasharray:5 4
+```
+
+The adder replaces the two inputs with **42** in `T`. At the same time, the return logic
+uses `R` as the next instruction address. Setting the return bit on a normal add changes
+its encoding from `0x4860` to `0x48E0` and saves a separate return instruction.
+
+### How loads share the return stack port
+
+Port 2 normally supplies `R` through the operand selector `Q`. A load borrows the port for
+one cycle. For example, `ld` sends the address held in `T` to RAM. On the next clock, `qr`
+replaces `T` with the word arriving on `Q`. For an array, `lda` reads through the address
+register `A` and increments it in the same clock.
+
+Optional I/O reads and either half of a 16 × 16 product also arrive through `Q`.
+Because a return and the `jna` branch both need `R`, leave at least one instruction between
+a load, store or multiply and either operation. After a store, that instruction must also
+avoid reading `Q`.
+
+## Connect the core
+
+Copy [`miser16cpu.v`](miser16cpu.v) into your design and instantiate `miser16cpu`.
+This Icarus Verilog command checks the file on its own.
+
+```sh
+iverilog -g2001 -tnull -s miser16cpu miser16cpu.v
+```
+
+| Interface | Default configuration |
+|---|---|
+| Clock and reset | Rising-edge `clk`, synchronous active-high `rst`. Execution starts at address 0. |
+| Instruction memory | 512 × 16, synchronous read. `i_addr` is the **next** PC. |
+| Data memory | 512 × 16, true dual port, one-cycle reads, **write-first on both ports**. |
+| I/O | Writes enabled. Tie `io_rdata` to zero and `io_ready` high with reads and waits disabled. |
+
+On a write, the same port must present the **new word** during the next cycle.
+An extra output register would delay `N` by one clock.
+
+## Instruction set
+
+The default core has **36 named single-word instructions** — one literal, four branches
+and 31 ALU instructions. Enabling `MUL` adds `mul` and `mulh` for **38**.
+The tables count `q` and `r@` once because they share an encoding. Operand values
+and the `.ret` suffix do not change the count.
+
+The ALU format combines a function, stack changes and memory access in one 16-bit word.
+Some legal combinations have no assembler name.
+
+The default core enables `HAS_A` and `HAS_CARRY`. Disabling `HAS_A` removes `jna`, `lda`
+and `a!`. Disabling `HAS_CARRY` removes `+c` and `-c`.
+
+Read the stack from left to right with the **top on the right**. For example, `a b → b a`
+swaps the top two words. A dash means no words on that side of the operation.
+
+### Literals and branches
+
+| Instruction | Hex | Data stack | Effect |
+|---|---|---|---|
+| `lit n` | `8000–FFFF` | `– → n` | Push a signed 15-bit constant from −16,384 to 16,383. |
+| `jmp t` | `0ttt` | Unchanged | Jump to address `t`. |
+| `jz t` | `1ttt` | `x → –` | Pop `x` and jump if it was zero. |
+| `call t` | `2ttt` | Unchanged | Push `PC + 1` onto the return stack and jump to `t`. |
+| `jna t` | `3ttt` | Unchanged | Jump if `A` differs from the low `AW` bits of `R`. |
+
+`ttt` is a 12-bit word address that must fit the configured instruction memory.
+The assembler builds constants outside the single-word literal range with two or three instructions.
+
+### Data stack
+
+| Instruction | Hex | Data stack | Effect |
+|---|---|---|---|
+| `nop` | `4000` | Unchanged | Advance to the next instruction. |
+| `dup` | `4020` | `a → a a` | Copy the top word. |
+| `over` | `4120` | `a b → a b a` | Copy the second word to the top. |
+| `swap` | `4140` | `a b → b a` | Exchange the top two words. |
+| `drop` | `4160` | `a → –` | Discard the top word. |
+| `nip` | `4060` | `a b → b` | Discard the second word. |
+
+### Arithmetic, logic and comparisons
+
+| Instruction | Hex | Data stack | Effect |
+|---|---|---|---|
+| `+` | `4860` | `a b → a+b` | Add. |
+| `-` | `4960` | `a b → a-b` | Subtract the top word from the second. |
+| `+c` | `4A60` | `a b → a+b+C` | Add with carry. |
+| `-c` | `4B60` | `a b → a-b-(1-C)` | Subtract with borrow. |
+| `and` | `4360` | `a b → a AND b` | Bitwise AND. |
+| `or` | `4460` | `a b → a OR b` | Bitwise OR. |
+| `xor` | `4560` | `a b → a XOR b` | Bitwise exclusive OR. |
+| `invert` | `4600` | `a → ~a` | Flip every bit. |
+| `u2/` | `5000` | `a → a >> 1` | Shift right and fill with zero. |
+| `2/` | `5100` | `a → a >> 1` | Shift right and preserve the sign. |
+| `<` | `5960` | `a b → flag` | Test `a < b` as signed integers. |
+| `u<` | `5B60` | `a b → flag` | Test `a < b` as unsigned integers. |
+| `0=` | `5D00` | `a → flag` | Test for zero. |
+| `0<>` | `5F00` | `a → flag` | Test for a nonzero value. |
+
+Comparisons produce 1 for true and 0 for false. The four arithmetic operations update
+the carry bit `C`. After subtraction, `C = 1` means no borrow.
+
+### Memory and I/O
+
+| Instruction | Hex | Data stack | Effect |
+|---|---|---|---|
+| `ld` | `4008` | `addr → addr` | Start a read at `addr`. The result reaches `Q` next clock. |
+| `lda` | `4009` | Unchanged | Start a RAM read at `A`, then increment `A`. |
+| `qr` | `4200` | `x → Q` | Replace the top word with `Q`. |
+| `q` / `r@` | `4220` | `– → Q` | Push `Q`. The name `r@` describes the usual case where `Q` holds `R`. |
+| `!` | `4170` | `x addr → x` | Store `x` at `addr` and keep the value. |
+| `!a` | `4070` | `x addr → addr` | Store `x` at `addr` and keep the address. |
+| `a!` | `4178` | `addr → –` | Pop the address into `A`. |
+
+With I/O enabled, addresses `0x8000–0xFFFF` select the I/O bus. Loads through `A` always use RAM.
+
+### Return stack
+
+| Instruction | Hex | Data stack | Effect |
+|---|---|---|---|
+| `r>` | `4224` | `– → Q` | Push `Q` and pop the return stack. Normally `Q` holds `R`. |
+| `n>r` | `4062` | `a b → b` | Move the second data word to the return stack. |
+| `rdrop` | `4004` | Unchanged | Discard the top return stack word. |
+| `exit` | `4080` | Unchanged | Pop the return address into the PC. |
+
+### Optional multiply
+
+| Instruction | Hex | Data stack | Effect with `MUL = 1` |
+|---|---|---|---|
+| `mul` | `4019` | `a b → a b` | Supply the low 16 bits of `a × b` on `Q` next clock. |
+| `mulh` | `401D` | `a b → a b` | Supply the high 16 bits of the unsigned product on `Q` next clock. |
+
+### Assembler shortcuts
+
+The [`.ret` suffix](#add-and-return-in-one-clock) sets a bit on an eligible ALU instruction.
+For example, `+.ret` adds and returns in one word. The shortcuts below each emit **two**
+instructions and are separate from the counts above.
+
+| Shortcut | Hex words | Effect |
+|---|---|---|
+| `@` | `4008 4200` | Load from the address on top of the stack and replace it with the value. |
+| `@+` | `4009 4220` | Load through `A`, increment `A` and push the value. |
+| `*` | `4019 4260` | Replace both operands with the low half of the product. Requires `MUL`. |
+| `*h` | `401D 4260` | Replace both operands with the unsigned high half. Requires `MUL`. |
+
+## License
+
+[MIT](LICENSE) © 2026-Present Miser 16 CPU contributors
