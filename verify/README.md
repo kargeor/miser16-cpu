@@ -15,6 +15,22 @@ The scripts exit with a nonzero status on failure. Generated files go under `bui
 For Yosys, the scripts try `yowasp-yosys` first and then `yosys`. Set `YOSYS` or `CXX`
 to select a particular executable. Use `JOBS=2` to limit parallel builds and proofs.
 
+## GitHub Actions
+
+The [Tests workflow](../.github/workflows/tests.yml) runs on pushes, pull requests
+and manual dispatches. To reproduce its two jobs locally, run the following commands
+from a clean checkout.
+
+```sh
+JOBS=2 python3 verify/run.py --all
+make -C compiler -j2 test
+```
+
+The CPU job also checks for known local-only paths in Git, including private notes,
+downloaded sources and build outputs. Review the origin of new files separately.
+The compiler job fetches and verifies the [widcc front end](../compiler/README.md#where-the-c-front-end-comes-from)
+and runs 42 tests in the compiler simulator. Neither job publishes binaries or generated sources.
+
 ## Follow one program
 
 ```sh

@@ -1,0 +1,55 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: Assembler, RTL and formal checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for local files and external sources in Git
+        run: |
+          unexpected=$(git --icase-pathspecs ls-files -- misc/ build/ serv/ qerv/ coremark/ \
+            bench/serv_wrap_for_synth.v compiler/coremark/ compiler/fe/ \
+            compiler/build/ compiler/miser16cc 'compiler/widcc*.tar.gz')
+          if [[ -n "$unexpected" ]]; then
+            printf 'These paths should stay out of Git\n%s\n' "$unexpected"
+            exit 1
+          fi
+
+      - name: Install Icarus Verilog and Yosys with CXXRTL headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog python3-venv
+          python3 -m venv "$RUNNER_TEMP/rtl"
+          "$RUNNER_TEMP/rtl/bin/python" -m pip install --only-binary=:all: yowasp-yosys==0.72.0.0.post1310
+          "$RUNNER_TEMP/rtl/bin/yowasp-yosys" -V
+          echo "$RUNNER_TEMP/rtl/bin" >> "$GITHUB_PATH"
+
+      - name: Run assembly examples, random programs and bounded proofs
+        env:
+          JOBS: "2"
+        run: python3 verify/run.py --all
+
+  compiler:
+    name: C compiler and simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build miser16cc and run the C feature tests
+        run: make -C compiler -j2 test
