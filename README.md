@@ -1,6 +1,10 @@
-# Miser 16 CPU
+<p align="center">
+  <img src="docs/logo/logo.png" width="224" alt="Miser 16 CPU logo">
+</p>
 
-A 16-bit FPGA CPU that refuses to spend a single unnecessary LUT!
+<h1 align="center">Miser 16 CPU</h1>
+
+<p align="center">A 16-bit FPGA CPU that refuses to spend a single unnecessary LUT!</p>
 
 **One Verilog file. No dependencies.** [`miser16cpu.v`](miser16cpu.v) contains the entire CPU,
 including both LUT helpers. It uses plain Verilog-2001 with no includes, generated files or vendor IP.
@@ -8,71 +12,8 @@ including both LUT helpers. It uses plain Verilog-2001 with no includes, generat
 Miser keeps the top of the stack in a register and lets the FPGA's block RAM supply the other operands.
 The default core executes each instruction in **one clock**, including taken branches.
 
-## Try it yourself
-
-Run the [sum example](examples/asm/b_sum.miser16) from the repository root with Python 3.
-The [assembler and simulator](tools/miser16asm.py) use only the Python standard library.
-
-```sh
-python3 tools/miser16asm.py examples/asm/b_sum.miser16
-```
-
-```text
-16 instructions, 60 cycles, T=0, stores=[(64, 78)]
-```
-
-The program adds the numbers 1 through 12 and writes **78** to RAM address **64** (`0x40`).
-Try changing the last `.word 12` to `.word 22` and run it again. The sum should be **88**.
-
-To see the machine code and generate memory images, run the [hex generator](tools/miser16hex.py).
-
-```sh
-python3 tools/miser16hex.py examples/asm/b_sum.miser16 --list -o sum
-```
-
-This prints the instruction listing and writes `sum_code.hex` and `sum_data.hex` for Verilog's
-`$readmemh`. Each line holds one 16-bit word.
-
-## Run the Verilog
-
-With Python 3.9+ and Icarus Verilog (`iverilog` and `vvp`) on your path, run the same
-program on [the CPU](miser16cpu.v) and compare it with the [Python ISA model](verify/spec_model.py).
-
-```sh
-python3 tools/runsim.py examples/asm/b_sum.miser16
-```
-
-```text
-16 instruction words, 60 cycles, 1 data store
-RAM[64] = 78
-MATCH
-```
-
-The [testbench](tools/tb.v) supplies synchronous instruction memory and a dual-port,
-write-first data RAM. On each clock, the [checker](tools/runsim.py) compares the current
-and next PC, the top of the stack and writes on both RAM ports. The 60 cycles include
-the final jump to itself and exclude reset.
-
-Add `--vcd` to save a waveform in `build/runsim/b_sum.vcd`. To run all the assembly
-examples and assembler checks, use `python3 verify/run.py`. The
-[verification guide](verify/README.md) also covers randomized tests across 67 CPU
-configurations and bounded formal checks with Yosys.
-
-## Write a program in C
-
-The optional [miser16cc compiler](compiler/README.md) turns C into two memory images and
-an assembly listing. Run [Hello from C](compiler/examples/hello.c) in its built-in simulator
-from the repository root.
-
-```sh
-make -C compiler -j4
-./compiler/miser16cc compiler/examples/hello.c -o compiler/build/hello --run
-```
-
-The first compiler build fetches and verifies a pinned widcc front end.
-The [build guide](compiler/README.md#where-the-c-front-end-comes-from) covers offline builds.
-On Miser, `char`, `int` and pointers each occupy one 16-bit word.
-See [supported C features](compiler/docs/language.md) for details.
+[Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) ·
+[Hello World on the SoC](#hello-world-on-the-example-soc) · [Instruction set](#instruction-set)
 
 ## Inside the CPU
 
@@ -239,6 +180,101 @@ Optional I/O reads and either half of a 16 × 16 product also arrive through `Q`
 Because a return and the `jna` branch both need `R`, leave at least one instruction between
 a load, store or multiply and either operation. After a store, that instruction must also
 avoid reading `Q`.
+
+## Try it yourself
+
+Run the [sum example](examples/asm/b_sum.miser16) from the repository root with Python 3.
+The [assembler and simulator](tools/miser16asm.py) use only the Python standard library.
+
+```sh
+python3 tools/miser16asm.py examples/asm/b_sum.miser16
+```
+
+```text
+16 instructions, 60 cycles, T=0, stores=[(64, 78)]
+```
+
+The program adds the numbers 1 through 12 and writes **78** to RAM address **64** (`0x40`).
+Try changing the last `.word 12` to `.word 22` and run it again. The sum should be **88**.
+
+To see the machine code and generate memory images, run the [hex generator](tools/miser16hex.py).
+
+```sh
+python3 tools/miser16hex.py examples/asm/b_sum.miser16 --list -o sum
+```
+
+This prints the instruction listing and writes `sum_code.hex` and `sum_data.hex` for Verilog's
+`$readmemh`. Each line holds one 16-bit word.
+
+## Run the Verilog
+
+With Python 3.9+ and Icarus Verilog (`iverilog` and `vvp`) on your path, run the same
+program on [the CPU](miser16cpu.v) and compare it with the [Python ISA model](verify/spec_model.py).
+
+```sh
+python3 tools/runsim.py examples/asm/b_sum.miser16
+```
+
+```text
+16 instruction words, 60 cycles, 1 data store
+RAM[64] = 78
+MATCH
+```
+
+The [testbench](tools/tb.v) supplies synchronous instruction memory and a dual-port,
+write-first data RAM. On each clock, the [checker](tools/runsim.py) compares the current
+and next PC, the top of the stack and writes on both RAM ports. The 60 cycles include
+the final jump to itself and exclude reset.
+
+Add `--vcd` to save a waveform in `build/runsim/b_sum.vcd`. To run all the assembly
+examples and assembler checks, use `python3 verify/run.py`. The
+[verification guide](verify/README.md) also covers randomized tests across 67 CPU
+configurations and bounded formal checks with Yosys.
+
+## Write a program in C
+
+The optional [miser16cc compiler](compiler/README.md) turns C into two memory images and
+an assembly listing. Run [Hello from C](compiler/examples/hello.c) in its built-in simulator
+from the repository root.
+
+```sh
+make -C compiler -j4
+./compiler/miser16cc compiler/examples/hello.c -o compiler/build/hello --run
+```
+
+The first compiler build fetches and verifies a pinned widcc front end.
+The [build guide](compiler/README.md#where-the-c-front-end-comes-from) covers offline builds.
+On Miser, `char`, `int` and pointers each occupy one 16-bit word.
+See [supported C features](compiler/docs/language.md) for details.
+
+## Hello, world! on the example SoC
+
+The [example SoC](examples/uart/miser16cpu_example.v) connects Miser to two
+[512 × 16 memories](rtl/miser16cpu_soc.v), a 16-bit LED register and an 8N1 UART
+transmitter. The standalone CPU still fits in [one Verilog file](miser16cpu.v).
+
+With the [compiler prerequisites](compiler/README.md#build-and-run) and Icarus Verilog
+installed, run this command from the repository root.
+
+```sh
+make -s -C examples/uart
+```
+
+It compiles [hello.c](examples/uart/hello.c), initializes both memories and simulates
+the complete system. The [testbench](examples/uart/uart_tb.sv) decodes the serial
+bits on `uart_tx` and watches the LED pins. Look for these lines in the output.
+
+```text
+LED = 0x0055
+Hello, world!
+LED = 0x00aa
+PASS
+```
+
+The LEDs change to `0x00AA` once the last stop bit has gone out. Run
+`make -C examples/uart test` to try hardware wait states, software polling and
+the program loader. The [SoC guide](examples/uart/README.md) covers the I/O
+addresses, waveforms and baud rate.
 
 ## Connect the core
 

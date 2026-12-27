@@ -10,6 +10,7 @@ The tools below are only needed for simulation and verification.
 | `python3 verify/fuzz.py 5 3000 1` | Random programs across 67 configurations | Yosys with CXXRTL headers and a C++14 compiler |
 | `python3 verify/formal.py` | Two bounded proofs from reset | Yosys with the built-in SAT solver |
 | `python3 verify/run.py --all` | Assembler, RTL, random and formal checks | Icarus Verilog, Yosys with CXXRTL headers and a C++14 compiler |
+| `make -C examples/uart test` | C greeting on the UART and LED pins in three configurations | [Compiler build tools](../compiler/README.md#build-and-run), Icarus Verilog and `awk` |
 
 The scripts exit with a nonzero status on failure. Generated files go under `build/`.
 For Yosys, the scripts try `yowasp-yosys` first and then `yosys`. Set `YOSYS` or `CXX`
@@ -24,12 +25,15 @@ from a clean checkout.
 ```sh
 JOBS=2 python3 verify/run.py --all
 make -C compiler -j2 test
+make -C examples/uart test
 ```
 
 The CPU job also checks for known local-only paths in Git, including private notes,
 downloaded sources and build outputs. Review the origin of new files separately.
 The compiler job fetches and verifies the [widcc front end](../compiler/README.md#where-the-c-front-end-comes-from)
-and runs 42 tests in the compiler simulator. Neither job publishes binaries or generated sources.
+and runs 42 tests in the compiler simulator. It then runs [Hello World](../examples/uart/README.md)
+on the example SoC with hardware wait states, software polling and the program loader.
+Neither job publishes binaries or generated sources.
 
 ## Follow one program
 

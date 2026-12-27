@@ -43,7 +43,7 @@ jobs:
         run: python3 verify/run.py --all
 
   compiler:
-    name: C compiler and simulator
+    name: C compiler, simulator and UART SoC
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -53,3 +53,9 @@ jobs:
 
       - name: Build miser16cc and run the C feature tests
         run: make -C compiler -j2 test
+
+      - name: Check Hello World on the UART and LED pins
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+          make -C examples/uart test
