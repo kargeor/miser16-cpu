@@ -1,0 +1,19 @@
+/misc/
+# Optional standalone upstream checkouts
+/coremark/
+/serv/
+/qerv/
+build/
+__pycache__/
+*.pyc
+.venv/
+/fpga/cyclone_v/db/
+/fpga/cyclone_v/incremental_db/
+/fpga/cyclone_v/output_files/
+/fpga/cyclone_v/*.qpf
+/fpga/cyclone_v/*.qsf
+/fpga/cyclone_v/fit_*.hex
+.DS_Store
+/*.hex
+/*.lst
+/*.profile

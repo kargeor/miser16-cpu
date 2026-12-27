@@ -8,6 +8,31 @@ including both LUT helpers. It uses plain Verilog-2001 with no includes, generat
 Miser keeps the top of the stack in a register and lets the FPGA's block RAM supply the other operands.
 The default core executes each instruction in **one clock**, including taken branches.
 
+## Try it yourself
+
+Run the [sum example](examples/asm/b_sum.miser16) from the repository root with Python 3.
+The [assembler and simulator](tools/miser16asm.py) use only the Python standard library.
+
+```sh
+python3 tools/miser16asm.py examples/asm/b_sum.miser16
+```
+
+```text
+16 instructions, 60 cycles, T=0, stores=[(64, 78)]
+```
+
+The program adds the numbers 1 through 12 and writes **78** to RAM address **64** (`0x40`).
+Try changing the last `.word 12` to `.word 22` and run it again. The sum should be **88**.
+
+To see the machine code and generate memory images, run the [hex generator](tools/miser16hex.py).
+
+```sh
+python3 tools/miser16hex.py examples/asm/b_sum.miser16 --list -o sum
+```
+
+This prints the instruction listing and writes `sum_code.hex` and `sum_data.hex` for Verilog's
+`$readmemh`. Each line holds one 16-bit word.
+
 ## Inside the CPU
 
 The CPU computes three addresses in parallel. On the next clock, instruction RAM and the two

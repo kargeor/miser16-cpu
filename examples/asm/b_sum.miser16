@@ -1,0 +1,22 @@
+# Sum 12 words starting at 0x100 and store the result at 0x40.
+        lit 0x100 a!            # A points to the first word.
+        lit 268 lit 0 n>r drop  # R holds 268 (0x10C), one past the last word.
+        lit 0                   # Start the running sum at zero.
+
+loop:   @+ + jna loop           # Read and advance A, add, repeat while A != R.
+        rdrop lit 0x40 ! drop   # Discard the end address, store the sum, empty the stack.
+halt:   jmp halt                # The simulator stops on a jump to itself.
+
+.org 0x100
+.word 1
+.word 2
+.word 3
+.word 4
+.word 5
+.word 6
+.word 7
+.word 8
+.word 9
+.word 10
+.word 11
+.word 12
