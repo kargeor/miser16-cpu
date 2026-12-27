@@ -33,6 +33,22 @@ python3 tools/miser16hex.py examples/asm/b_sum.miser16 --list -o sum
 This prints the instruction listing and writes `sum_code.hex` and `sum_data.hex` for Verilog's
 `$readmemh`. Each line holds one 16-bit word.
 
+## Write a program in C
+
+The optional [miser16cc compiler](compiler/README.md) turns C into two memory images and
+an assembly listing. Run [Hello from C](compiler/examples/hello.c) in its built-in simulator
+from the repository root.
+
+```sh
+make -C compiler -j4
+./compiler/miser16cc compiler/examples/hello.c -o compiler/build/hello --run
+```
+
+The first compiler build fetches and verifies a pinned widcc front end.
+The [build guide](compiler/README.md#where-the-c-front-end-comes-from) covers offline builds.
+On Miser, `char`, `int` and pointers each occupy one 16-bit word.
+See [supported C features](compiler/docs/language.md) for details.
+
 ## Inside the CPU
 
 The CPU computes three addresses in parallel. On the next clock, instruction RAM and the two

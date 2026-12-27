@@ -1,0 +1,11 @@
+/build/
+/fe/
+/miser16cc
+/widcc*.tar.gz
+/coremark/
+test/rtl/build_*/
+test/rtl/sim*
+__pycache__/
+*.hex
+*.lst
+*.profile
