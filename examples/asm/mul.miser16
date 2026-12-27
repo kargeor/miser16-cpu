@@ -1,0 +1,12 @@
+# MUL = 1 tests: low and unsigned high halves, edge cases
+        lit 3 lit 5 * lit 0x150 ! drop            # 15
+        lit -1 lit -1 * lit 0x151 ! drop          # 0xFFFF * 0xFFFF low = 1
+        lit -1 lit -1 *h lit 0x152 ! drop         # high = 0xFFFE
+        lit 300 lit 300 * lit 0x153 ! drop        # 90000 low = 0x5F90
+        lit 300 lit 300 *h lit 0x154 ! drop       # high = 1
+        lit -2 lit 3 * lit 0x155 ! drop           # signed low half is the same: -6 = 0xFFFA
+        lit 0 lit 12345 *h lit 0x156 ! drop       # 0
+        lit 0x3FFF lit 4 * lit 0x157 ! drop       # 0xFFFC
+        lit 0x3FFF lit 4 *h lit 0x158 ! drop      # 0
+        lit -16384 lit 4 *h lit 0x159 ! drop      # 0xC000 * 4 high = 3
+halt:   jmp halt

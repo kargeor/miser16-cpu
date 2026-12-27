@@ -1,0 +1,60 @@
+# Miser 16 CPU self-test: results are stored to 0x140.. and checked against the model
+        lit 0x100 lit 0          # ( ptr acc )
+sum:    over @ + swap            # ( acc ptr )
+        lit 1 +
+        dup lit 0x108 xor jz sdone
+        swap jmp sum
+sdone:  drop lit 0x140 ! drop    # mem[0x140] = sum
+        lit 7 lit 5 call diff    # mem[0x141] = 2
+        lit -6 2/ lit 0x142 ! drop
+        lit -6 u2/ lit 0x143 ! drop
+        lit -3 lit 2 < lit 0x144 ! drop
+        lit -3 lit 2 u< lit 0x145 ! drop
+        lit 0 0= lit 0x146 ! drop
+        lit 9 0<> lit 0x147 ! drop
+        lit 0xf0 lit 0x3c and lit 0x148 ! drop
+        lit 0xf0 lit 0x3c or  lit 0x149 ! drop
+        lit 0xf0 lit 0x3c xor lit 0x14a ! drop
+        lit 0xf0 invert lit 0x14b ! drop
+        lit 1 lit 2 nip lit 0x14c ! drop
+        lit 1 lit 2 swap lit 0x14d ! drop drop
+        lit 0x55 lit 5 jz bad lit 0x14e ! drop drop
+        call outer lit 0x14f ! drop
+        lit 3 lit 4 call add3x       # nested call
+        lit 0x150 ! drop
+        lit 1000 lit 1234 call mul   # shift-add multiply, low 16 bits
+        lit 0x151 ! drop
+        lit 5 lit 9 < lit 0x152 ! drop      # same-sign signed compare
+        lit 9 lit 5 < lit 0x153 ! drop
+        lit -9 lit -5 < lit 0x154 ! drop
+        lit 5 lit 9 u< lit 0x155 ! drop
+        lit 11 lit 22 n>r lit 0x156 ! drop r> lit 0x157 ! drop
+        lit 0x100 a!                # A register loop: sum of the first four words
+        lit 0x104 lit 0 n>r drop     # R: end address
+        lit 0
+aloop:  @+ + jna aloop
+        rdrop lit 0x158 ! drop
+        lit -1 lit 1 + lit 0x160 ! drop     # 0xFFFF + 1 = 0, carry 1
+        lit 5 lit 7 +c lit 0x161 ! drop     # 5 + 7 + carry = 13
+        lit 3 lit 5 - lit 0x162 ! drop      # 3 - 5 = 0xFFFE, borrow (carry 0)
+        lit 10 lit 4 -c lit 0x163 ! drop    # 10 - 4 - 1 = 5
+halt:   jmp halt
+bad:    lit 0xbad lit 0x15f ! drop jmp halt
+
+diff:   - lit 0x141 ! drop exit
+outer:  r@ nop exit                 # pushes its own return address
+add3x:  + call dbl nop.ret
+dbl:    dup +.ret
+# mul ( a b -- a*b ) using memory 0x180 (a), 0x181 (b), 0x182 (acc)
+mul:    lit 0x181 ! drop lit 0x180 ! drop
+        lit 0 lit 0x182 ! drop
+mloop:  lit 0x181 @ jz mdone
+        lit 0x181 @ lit 1 and jz mskip
+        lit 0x182 @ lit 0x180 @ + lit 0x182 ! drop
+mskip:  lit 0x180 @ dup + lit 0x180 ! drop
+        lit 0x181 @ u2/ lit 0x181 ! drop
+        jmp mloop
+mdone:  lit 0x182 @ exit
+
+.org 0x100
+.word 1 .word 2 .word 3 .word 4 .word 5 .word 6 .word 7 .word 1000

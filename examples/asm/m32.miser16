@@ -1,0 +1,4 @@
+# Multiply 0xffff by 300 and store the 32-bit result, low word first. Requires --mul.
+        lit -1 lit 300 over over * swap n>r *h r> swap   # ( a b -- lo hi )
+        lit 0x161 ! drop lit 0x160 ! drop
+halt:   jmp halt

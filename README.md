@@ -33,6 +33,31 @@ python3 tools/miser16hex.py examples/asm/b_sum.miser16 --list -o sum
 This prints the instruction listing and writes `sum_code.hex` and `sum_data.hex` for Verilog's
 `$readmemh`. Each line holds one 16-bit word.
 
+## Run the Verilog
+
+With Python 3.9+ and Icarus Verilog (`iverilog` and `vvp`) on your path, run the same
+program on [the CPU](miser16cpu.v) and compare it with the [Python ISA model](verify/spec_model.py).
+
+```sh
+python3 tools/runsim.py examples/asm/b_sum.miser16
+```
+
+```text
+16 instruction words, 60 cycles, 1 data store
+RAM[64] = 78
+MATCH
+```
+
+The [testbench](tools/tb.v) supplies synchronous instruction memory and a dual-port,
+write-first data RAM. On each clock, the [checker](tools/runsim.py) compares the current
+and next PC, the top of the stack and writes on both RAM ports. The 60 cycles include
+the final jump to itself and exclude reset.
+
+Add `--vcd` to save a waveform in `build/runsim/b_sum.vcd`. To run all the assembly
+examples and assembler checks, use `python3 verify/run.py`. The
+[verification guide](verify/README.md) also covers randomized tests across 67 CPU
+configurations and bounded formal checks with Yosys.
+
 ## Write a program in C
 
 The optional [miser16cc compiler](compiler/README.md) turns C into two memory images and

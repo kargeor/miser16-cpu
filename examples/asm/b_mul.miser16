@@ -1,0 +1,11 @@
+# Compute 100 times 63 using shifts and adds, with the hardware multiplier disabled.
+        lit 100 lit 0 n>r            # R: a = 100, ( 0 ) = acc
+        lit 63                    # ( acc b )
+loop:   dup jz done
+        dup lit 1 and jz skip
+        swap r@ + swap               # acc += a
+skip:   u2/
+        r> dup + swap n>r            # a <<= 1
+        jmp loop
+done:   drop lit 0x40 ! drop
+halt:   jmp halt

@@ -1,0 +1,20 @@
+# Copy 12 words from 0x100 to 0x180 using the post-incrementing address register.
+        lit 0x100 a!                 # A = source
+        lit 268 lit 0 n>r drop      # R = end of source
+        lit 0x180                 # ( dst )
+loop:   @+ swap !a lit 1 + jna loop  # 7 cycles per word
+        drop rdrop
+halt:   jmp halt
+.org 0x100
+.word 7
+.word 8
+.word 9
+.word 10
+.word 11
+.word 12
+.word 13
+.word 14
+.word 15
+.word 16
+.word 17
+.word 18
