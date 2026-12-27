@@ -1,8 +1,6 @@
 // A read waits for the next byte. Flip bit 5 only for ASCII letters.
 #include "uart.h"
 
-#define UART_RX (*(volatile unsigned *)0xC003)
-
 int main(void) {
   unsigned light = 0;
   for (;;) {

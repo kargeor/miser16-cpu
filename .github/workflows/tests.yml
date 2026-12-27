@@ -95,6 +95,12 @@ jobs:
         if: ${{ !cancelled() && hashFiles('build/synth/summary.md') != '' }}
         run: cat build/synth/summary.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check custom firmware, RAM initialization and failed rebuilds
+        env:
+          YOSYS: yowasp-yosys
+          NEXTPNR: yowasp-nextpnr-machxo2
+        run: python3 verify/test_bitstream.py
+
       - name: Pack and verify the three-pin MachXO2 bitstream
         env:
           YOSYS: yowasp-yosys

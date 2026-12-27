@@ -41,9 +41,10 @@ TCK (91), TDI (94) and TDO (95). Use a probe compatible with VCCIO0.
 
 ## Build and check the image
 
-Run everything from the repository root. Install the [compiler prerequisites](../../compiler/README.md#build-and-run),
-`awk` and Icarus Verilog for simulation. With a native OSS CAD Suite providing
-`yosys`, `nextpnr-machxo2`, `ecppack` and `ecpunpack`, run
+Run these commands from the repository root on Linux or macOS.
+Install the [compiler prerequisites](../../compiler/README.md#build-and-run)
+and a native OSS CAD Suite providing `yosys`, `nextpnr-machxo2`, `ecppack` and
+`ecpunpack`. The simulation also needs Icarus Verilog.
 
 ```sh
 make test-board
@@ -58,16 +59,73 @@ python3 -m pip install --only-binary=:all: -r fpga/machxo2/requirements.txt
 make bitstream YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 ```
 
-The [testbench](minimal_tb.sv) drives RX and decodes TX using a separate
+The [testbench](minimal_tb.sv) always runs the case-swap program. It uses
+`build/test-board/` so it can run independently of the firmware selected for
+`make bitstream`. It drives RX and decodes TX using a separate
 115200 baud timebase. It checks startup, a short pulse, a bad stop bit,
 back-to-back frames, all 256 byte values and the LED.
 
-The [build](synth.py) compiles the firmware and runs Yosys and nextpnr with
-all three pins constrained. It unpacks the SRAM image, checks the part, oscillator,
-RAM contents and write modes, then repacks it and compares every byte.
-The two main outputs are `build/bitstream/swapcase.bit` and
-`build/bitstream/summary.md`. The separate `make synth` timing experiment
-uses an external clock and automatic pin placement. It produces no bitstream.
+The [build](synth.py) checks both RAM images against the compiler output
+before Yosys optimizes the design. A tiny program can fit entirely in logic.
+The two data RAM blocks must still be write-first on both ports. After routing,
+the build unpacks the SRAM image, checks the part, oscillator, physical RAM
+contents and write modes, then repacks it and compares every byte.
+The default image is `build/bitstream/swapcase.bit`. The separate `make synth`
+timing experiment uses an external clock and automatic pin placement.
+
+## Build your own C program
+
+Pass one [Miser C](../../compiler/docs/language.md) source file with a `main`
+function. Use a relative or absolute path. The [shared compiler driver](../../tools/firmware.py)
+adds [uart.h](../../compiler/examples/uart.h) to the include path and defines
+`UART_WAITS` for both the RTL runner and the FPGA.
+
+```sh
+make run C=compiler/examples/hello.c
+make bitstream C=compiler/examples/hello.c
+make bitstream C="my programs/blink.c"
+```
+
+These builds produce `build/bitstream/hello.bit` and `build/bitstream/blink.bit`.
+Sources with the same base name share one output path. A rebuild removes that
+image first and publishes its replacement only after verification. The latest
+build's `prog.hex`, `prog.data.hex`, `prog.lst` and `summary.md` share the same
+directory. Concurrent bitstream builds take turns using it.
+
+Both commands accept the following address widths. Each stack occupies 32 words
+in data RAM. If the compiler reports that a program is too large, increase the
+corresponding width and use the same setting in simulation.
+
+| FPGA option | Available sizes | Default |
+|---|---|---|
+| `PW=9`, `10` or `11` | 512, 1,024 or 2,048 instructions | 512 instructions |
+| `AW=9` or `10` | 448 or 960 data words after the stacks | 448 data words |
+
+```sh
+make run C=compiler/examples/printf.c PW=10
+make bitstream C=compiler/examples/printf.c PW=10
+```
+
+Include `"uart.h"` to use the board peripherals. Write `LED = 1` to light the
+LED on pin 17 and `LED = 0` to turn it off. Read `UART_RX` to wait for a byte
+and call `uart_send(byte)` to transmit. For example, this loop echoes every byte
+unchanged and displays its low bit.
+
+```c
+#include "uart.h"
+
+int main(void) {
+    for (;;) {
+        unsigned byte = UART_RX;
+        LED = byte & 1;
+        uart_send(byte);
+    }
+}
+```
+
+Save it as `echo.c`, then try `python3 tools/run_c.py --input 'ABC' echo.c` and
+`make bitstream C=echo.c`. On hardware, returning from `main` leaves the CPU
+in a self-jump until reconfiguration. The simulation-only cycle counter is absent.
 
 ## Try it over JTAG
 
@@ -85,12 +143,13 @@ and whether any other device drives the selected outputs.
    the package or board wiring.
 3. Once the board and chain match, load the image into **volatile SRAM** with
    [openFPGALoader](https://trabucayre.github.io/openFPGALoader/compatibility/fpga.html).
+   For your own program, replace `swapcase.bit` with the filename printed by the build.
 
    ```sh
    openFPGALoader -c "$CABLE" -m build/bitstream/swapcase.bit
    ```
 
-4. Send `a` and expect `A` with the LED on. Send `Z` and expect `z` with the LED
+4. For the default demo, send `a` and expect `A` with the LED on. Send `Z` and expect `z` with the LED
    off. Digits, punctuation, carriage returns and line feeds also toggle the LED.
 
 The SRAM load replaces the running design until reconfiguration or power-off.

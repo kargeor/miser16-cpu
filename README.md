@@ -14,7 +14,7 @@ The default core executes each instruction in **one clock**, including taken bra
 
 [Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) · [Run C in RTL](#run-c-in-rtl) ·
 [Hello World on the SoC](#hello-world-on-the-example-soc) · [Three-pin demo](#three-pin-machxo2-demo) ·
-[MachXO2 synthesis](#machxo2-synthesis) ·
+[Run C on MachXO2](#run-c-on-machxo2) · [MachXO2 synthesis](#machxo2-synthesis) ·
 [Instruction set](#instruction-set)
 
 ## Inside the CPU
@@ -349,8 +349,32 @@ make test-board   # Simulate all 256 byte values at the UART pins
 make bitstream    # Generate and verify build/bitstream/swapcase.bit
 ```
 
-The build leaves the FPGA untouched. The demo has passed simulation and bitstream
-checks. Physical board testing is still pending.
+## Run C on MachXO2
+
+Use the same C file for simulation and hardware. With the [MachXO2 build tools](fpga/machxo2/README.md#build-and-check-the-image)
+installed, try the [`my.c` example above](#run-c-in-rtl).
+
+```sh
+make run C=my.c          # Simulate the program on the Verilog CPU
+make bitstream C=my.c    # Build and verify build/bitstream/my.bit
+```
+
+The build compiles your program, initializes both RAMs and routes the three-pin
+design. Load **`build/bitstream/my.bit`** into volatile SRAM using the
+[JTAG instructions](fpga/machxo2/README.md#try-it-over-jtag). Open the serial
+terminal at **115200 baud, 8N1** before loading to catch the startup message.
+The example prints `A` once. Only bit 0 of `LED` drives the physical LED.
+
+The default configuration fits 512 instructions and 448 data words plus the
+two stacks. Increase the instruction address width for a larger program.
+
+```sh
+make bitstream C=compiler/examples/printf.c PW=10    # build/bitstream/printf.bit
+```
+
+See the [firmware guide](fpga/machxo2/README.md#build-your-own-c-program) for
+memory sizes and UART I/O. Building an image leaves the FPGA untouched.
+Simulation and bitstream checks have passed. Physical board testing is still pending.
 
 ## MachXO2 synthesis
 

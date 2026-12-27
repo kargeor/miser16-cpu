@@ -18,7 +18,10 @@ module minimal_tb;
   localparam realtime BIT_NS = 1.0e9 / 115200;
   reg uart_rx = 1;
   wire uart_tx, led;
-  machxo2_minimal dut (
+  machxo2_minimal #(
+    .CODE_FILE("build/test-board/prog.hex"),
+    .DATA_FILE("build/test-board/prog.data.hex")
+  ) dut (
     .uart_rx(uart_rx),
     .uart_tx(uart_tx),
     .led    (led)

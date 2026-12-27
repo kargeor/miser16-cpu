@@ -1,4 +1,13 @@
 read_verilog miser16cpu.v rtl/miser16cpu_soc.v examples/uart/miser16cpu_example.v fpga/machxo2/minimal.v
+script build/bitstream/memory.ys
+# Expose the original RAM words for verification before synthesis folds
+# constant instruction bits or implements a tiny ROM entirely in logic.
+design -push-copy
+hierarchy -top machxo2_minimal
+proc
+memory_collect
+write_json build/bitstream/initial.json
+design -pop
 synth_lattice -family xo2 -top machxo2_minimal
 # Initialize the four startup flip-flops through the device global reset.
 select -assert-count 4 t:TRELLIS_FF n:startup* %i

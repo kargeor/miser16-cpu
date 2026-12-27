@@ -8,8 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+from firmware import build_firmware
+
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = ROOT / "compiler"
 BUILD = ROOT / "build" / "run_c"
 RTL = ("miser16cpu.v", "rtl/miser16cpu_soc.v", "examples/uart/miser16cpu_example.v", "tools/run_c_tb.sv")
 
@@ -50,32 +51,16 @@ def arguments():
 
 def build(args, work):
     # Keep the compiler and the elaborated CPU in sync, including stack placement.
-    widths = {"PW": args.pw, "AW": args.aw, "SPW": args.spw, "RPW": args.rpw}
-    params = dict(widths, MUL=int(args.mul), HAS_A=int(not args.no_a),
+    params = dict(PW=args.pw, AW=args.aw, SPW=args.spw, RPW=args.rpw,
+                  MUL=int(args.mul), HAS_A=int(not args.no_a),
                   HAS_CARRY=int(not args.no_carry), DIV=args.div)
-    flags = ["-O" + args.O, "-DUART_WAITS"]
-    for name, bits in widths.items():
-        flags.extend(["--" + name.lower(), str(bits)])
+    flags = ["-O" + args.O, "--spw", str(args.spw), "--rpw", str(args.rpw)]
     for name in ("mul", "no_a", "no_carry", "compact", "byte_sizeof"):
         if getattr(args, name):
             flags.append("--" + name.replace("_", "-"))
     flags.extend("-D" + define for define in args.D)
     flags.extend("-I" + directory for directory in args.I)
-    flags.extend(["-I", COMPILER / "examples"])
-
-    subprocess.run(["make", "-s", "-C", COMPILER, "miser16cc"], check=True, stdout=sys.stderr)
-    sources = [source.absolute() for source in args.sources]
-    subprocess.run([COMPILER / "miser16cc", *flags, *sources, "-o", work / "prog"],
-                   check=True, stdout=sys.stderr)
-    # The compiler emits a full data image and only the occupied instruction words.
-    code = work / "prog.hex"
-    params["CODE_WORDS"] = len(code.read_text().splitlines())
-    if not 0 < params["CODE_WORDS"] <= 1 << args.pw:
-        sys.exit("Invalid instruction image size")
-    if len((work / "prog.data.hex").read_text().splitlines()) != 1 << args.aw:
-        sys.exit("Invalid data image size")
-    with code.open("a") as image:
-        image.write("0000\n" * ((1 << args.pw) - params["CODE_WORDS"]))
+    params["CODE_WORDS"] = build_firmware(args.sources, work, args.pw, args.aw, flags)
     overrides = [f"-Prun_c_tb.{name}={value}" for name, value in params.items()]
     subprocess.run(["iverilog", "-g2012", "-s", "run_c_tb", "-o", "sim", *overrides,
                     *(ROOT / name for name in RTL)], cwd=work, check=True, stdout=sys.stderr)

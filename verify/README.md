@@ -11,7 +11,8 @@ The tools below are only needed for simulation and verification.
 | `python3 verify/formal.py` | Two bounded proofs from reset | Yosys with the built-in SAT solver |
 | `python3 verify/run.py --all` | Assembler, RTL, random and formal checks | Icarus Verilog, Yosys with CXXRTL headers and a C++14 compiler |
 | `make -C examples/uart test` | C greeting on the UART and LED pins in three configurations | [Compiler build tools](../compiler/README.md#build-and-run), Icarus Verilog and `awk` |
-| `make test-board` | [Three-pin MachXO2](../fpga/machxo2/README.md) startup, UART case swap for all 256 bytes and LED toggles | Compiler build tools, Icarus Verilog and `awk` |
+| `make test-board` | [Three-pin MachXO2](../fpga/machxo2/README.md) startup, UART case swap for all 256 bytes and LED toggles | Compiler build tools and Icarus Verilog |
+| `python3 verify/test_bitstream.py` | Custom C firmware, RAM initialization, tiny programs and failed rebuilds | Compiler build tools and [MachXO2 tools](../fpga/machxo2/README.md#build-and-check-the-image) |
 | `python3 verify/test_run_c.py` | [C runner](../README.md#run-c-in-rtl), multiple source files, UART I/O, LED trace and timeout | Compiler build tools and Icarus Verilog |
 | `sh compiler/test/c/run.sh --rtl` | Return values and UART bytes for all 42 compiler cases on the Verilog CPU | Compiler build tools and Icarus Verilog |
 
@@ -34,6 +35,7 @@ make test-board
 python3 verify/test_run_c.py
 sh compiler/test/c/run.sh --rtl
 make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
+YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2 python3 verify/test_bitstream.py
 make bitstream YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 ```
 
@@ -47,7 +49,9 @@ It also tests the C runner and repeats the 42 compiler cases on the Verilog SoC.
 The synthesis job builds the default firmware and checks the routed SoC at 25 MHz.
 The [report script](../fpga/machxo2/synth.py) checks block RAM inference and
 write-first behavior on both ports. It uses the final clocked path from nextpnr,
-excluding asynchronous I/O paths. It also routes the three-pin board design,
+excluding asynchronous I/O paths. The [firmware test](test_bitstream.py) checks
+that changing only a C initializer changes the bitstream while the instructions
+stay identical. The job also routes the three-pin board design,
 unpacks the SRAM image, checks oscillator and RAM settings and verifies that
 repacking gives the same bytes. Only the timing example's reports and logs are uploaded.
 
