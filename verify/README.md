@@ -12,6 +12,8 @@ The tools below are only needed for simulation and verification.
 | `python3 verify/run.py --all` | Assembler, RTL, random and formal checks | Icarus Verilog, Yosys with CXXRTL headers and a C++14 compiler |
 | `make -C examples/uart test` | C greeting on the UART and LED pins in three configurations | [Compiler build tools](../compiler/README.md#build-and-run), Icarus Verilog and `awk` |
 | `make test-board` | [Three-pin MachXO2](../fpga/machxo2/README.md) startup, UART case swap for all 256 bytes and LED toggles | Compiler build tools, Icarus Verilog and `awk` |
+| `python3 verify/test_run_c.py` | [C runner](../README.md#run-c-in-rtl), multiple source files, UART I/O, LED trace and timeout | Compiler build tools and Icarus Verilog |
+| `sh compiler/test/c/run.sh --rtl` | Return values and UART bytes for all 42 compiler cases on the Verilog CPU | Compiler build tools and Icarus Verilog |
 
 The scripts exit with a nonzero status on failure. Generated files go under `build/`.
 For Yosys, the scripts try `yowasp-yosys` first and then `yosys`. Set `YOSYS` or `CXX`
@@ -29,6 +31,8 @@ JOBS=2 python3 verify/run.py --all
 make -C compiler -j2 test
 make -C examples/uart test
 make test-board
+python3 verify/test_run_c.py
+sh compiler/test/c/run.sh --rtl
 make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 make bitstream YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 ```
@@ -38,6 +42,7 @@ downloaded sources and build outputs. Review the origin of new files separately.
 The compiler job fetches and verifies the [widcc front end](../compiler/README.md#where-the-c-front-end-comes-from)
 and runs 42 tests in the compiler simulator. It then runs [Hello World](../examples/uart/README.md)
 on the example SoC with hardware wait states, software polling and the program loader.
+It also tests the C runner and repeats the 42 compiler cases on the Verilog SoC.
 
 The synthesis job builds the default firmware and checks the routed SoC at 25 MHz.
 The [report script](../fpga/machxo2/synth.py) checks block RAM inference and

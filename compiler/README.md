@@ -17,6 +17,10 @@ make -j4
 The [hello program](examples/hello.c) writes `Hello from C` to the simulated UART.
 The last line reports the cycle count and the return value of `main` in `T`.
 
+To run your C file on the Verilog CPU with Icarus, use `make run C=my.c` from
+the repository root. See the [RTL quick start](../README.md#run-c-in-rtl) and
+[runner options](docs/user-guide.md#run-c-in-rtl).
+
 | Output | Contents |
 |---|---|
 | `build/hello.hex` | Instructions, one 16-bit word per line |

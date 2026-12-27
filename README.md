@@ -12,7 +12,7 @@ including both LUT helpers. It uses plain Verilog-2001 with no includes, generat
 Miser keeps the top of the stack in a register and lets the FPGA's block RAM supply the other operands.
 The default core executes each instruction in **one clock**, including taken branches.
 
-[Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) ·
+[Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) · [Run C in RTL](#run-c-in-rtl) ·
 [Hello World on the SoC](#hello-world-on-the-example-soc) · [Three-pin demo](#three-pin-machxo2-demo) ·
 [MachXO2 synthesis](#machxo2-synthesis) ·
 [Instruction set](#instruction-set)
@@ -233,7 +233,54 @@ examples and assembler checks, use `python3 verify/run.py`. The
 [verification guide](verify/README.md) also covers randomized tests across 67 CPU
 configurations and bounded formal checks with Yosys.
 
-## Write a program in C
+## Run C in RTL
+
+Run your own C program on [miser16cpu.v](miser16cpu.v) with Icarus Verilog
+(`iverilog` and `vvp`) and the [compiler build tools](compiler/README.md#build-and-run).
+From the repository root, try the greeting or the prime sieve.
+
+```sh
+make run
+make run C=compiler/examples/primes.c
+```
+
+The [runner](tools/run_c.py) builds `miser16cc`, compiles the program and loads
+both memories in the [UART SoC](examples/uart/miser16cpu_example.v). The
+[testbench](tools/run_c_tb.sv) decodes bytes from the TX pin to standard output.
+The default [hello.c](compiler/examples/hello.c) prints `Hello from C`, sets the
+LEDs to `0x00AA` and returns zero. The sieve returns **46**, the number of primes below 200.
+
+Save this as `my.c` and run `make run C=my.c`. The runner adds the directory
+containing [uart.h](compiler/examples/uart.h) to the include path.
+
+```c
+#include "uart.h"
+
+int main(void) {
+    LED = 0x002a;
+    uart_send('A');
+    uart_send('\n');
+    return 42;
+}
+```
+
+The final LED value, clock count and signed return value (`T = 42`) go to standard
+error. A nonzero return value from `main` still counts as a successful simulation.
+
+Use the Python command for serial input, larger programs or waveforms.
+
+```sh
+python3 tools/run_c.py --input 'Miser 16!' fpga/machxo2/swapcase.c
+python3 tools/run_c.py --pw 10 compiler/examples/printf.c
+python3 tools/run_c.py --vcd compiler/examples/hello.c
+```
+
+The first command prints `mISER 16!` and stops when the program asks for another
+byte. The second doubles instruction RAM to 1,024 words. The third saves
+`build/run_c/hello.vcd`. See the [runner guide](compiler/docs/user-guide.md#run-c-in-rtl)
+for multiple source files, input files, the cycle limit and CPU options.
+
+### C compiler and built-in simulator
 
 The optional [miser16cc compiler](compiler/README.md) turns C into two memory images and
 an assembly listing. Run [Hello from C](compiler/examples/hello.c) in its built-in simulator

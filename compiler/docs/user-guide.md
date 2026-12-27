@@ -47,6 +47,52 @@ The compiler uses I/O reads and writes only where the program does. Set `IO_READ
 code that sets them. After a reset without reconfiguring the FPGA they keep the values of the last run, so a program
 that must survive a reset has to set its variables itself.
 
+## Run C in RTL
+
+Run these commands from the repository root with Icarus Verilog installed.
+The [runner](../../tools/run_c.py) builds the compiler, compiles all input files
+together and passes the memory images to the [Verilog SoC](../../examples/uart/miser16cpu_example.v).
+It uses a fresh directory under `build/run_c/` for each run.
+
+```sh
+make run C=compiler/examples/demo.c
+python3 tools/run_c.py --pw 10 --mul -O2 compiler/examples/printf.c
+printf 'ABCdef' | python3 tools/run_c.py --input-file - fpga/machxo2/swapcase.c
+python3 tools/run_c.py --help
+```
+
+For a project with several source files, use a command like
+`python3 tools/run_c.py -I include -DDEBUG=1 main.c display.c`. The runner
+sets `UART_WAITS` for [uart.h](../examples/uart.h) so a store waits for TX space.
+It applies the seven hardware options in the table above to both the compiler
+and the CPU. Both memories default to 512 words. Each stack defaults to 32 entries.
+
+| Option | Effect |
+|---|---|
+| `--input 'Abc'` | Send the UTF-8 bytes of the text on RX, with no added newline |
+| `--input-file FILE` | Supply raw bytes, or use `-` to read stdin through EOF before simulation |
+| `--div N` | Set clocks per serial bit for both pins, from 4 to 65,535 (default 8) |
+| `--trace-led` | Log every change to the 16 LED pins with its cycle number |
+| `--limit N` | Fail if the program is still running after N clocks (default 1,000,000) |
+| `--vcd` | Save a waveform in `build/run_c/` under the first source file's stem, such as `hello.vcd` |
+
+The [testbench](../../tools/run_c_tb.sv) starts an 8N1 frame on RX only when the
+CPU waits for a byte at `0xC003`. A read after the supplied input runs out
+ends the simulation successfully and reports input exhaustion. A read without
+either input option fails. Standard output carries the decoded TX bytes, including
+NUL. Diagnostics and the final LED value go to standard error.
+
+The compiler ends `main` with a jump to itself. The testbench treats any such
+jump as a halt and prints the signed 16-bit value in `T`. A deliberate loop
+that compiles to the same jump also stops the simulation. The clock count
+includes I/O waits and the final jump. It excludes reset and the time to finish
+sending the last byte after execution stops. The command exits successfully
+for any value in `T`. Build errors and timeouts produce a nonzero exit status.
+
+The simulation enables a 32-bit cycle counter. Reading `0xC010` returns the
+low word and captures the high word for a subsequent read at `0xC011`.
+The FPGA examples leave this optional counter disabled.
+
 ## Options
 
 | Option | Effect |

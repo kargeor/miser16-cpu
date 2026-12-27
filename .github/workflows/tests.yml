@@ -63,6 +63,11 @@ jobs:
       - name: Test the three-pin case swap at 115200 baud
         run: make test-board
 
+      - name: Run C programs and the 42 compiler cases on the Verilog SoC
+        run: |
+          python3 verify/test_run_c.py
+          sh compiler/test/c/run.sh --rtl
+
   synth:
     name: MachXO2 resources and timing
     runs-on: ubuntu-24.04

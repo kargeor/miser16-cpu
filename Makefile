@@ -4,14 +4,19 @@ PYTHON ?= python3
 MACHXO2 := fpga/machxo2
 BOARD := build/bitstream
 
-.PHONY: help synth bitstream test-board swapcase clear-image format format-check
+.PHONY: help run synth bitstream test-board swapcase clear-image format format-check
 
 help:
+	@echo "make run C=file.c  Run C on the Verilog SoC (defaults to Hello from C)"
 	@echo "make synth         Build the UART SoC and report MachXO2 resources and timing"
 	@echo "make bitstream     Build a three-pin MachXO2 SRAM image with the case-swap demo"
 	@echo "make test-board    Simulate the three-pin design with Icarus Verilog"
 	@echo "make format        Format the CPU and optional memory wrapper"
 	@echo "make format-check  Check formatting without writing files"
+
+run: export C ?= compiler/examples/hello.c
+run:
+	@$(PYTHON) tools/run_c.py "$$C"
 
 synth:
 	@# A failed firmware build must not leave a previous run's reports in place.

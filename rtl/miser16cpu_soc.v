@@ -15,7 +15,9 @@ module miser16cpu_soc #(
   parameter MUL       = 0,   // 1 enables 16x16 multiply (mul / mulh)
   parameter LOADER    = 0,   // enable the synchronous code RAM write port
   parameter CODE_FILE = "",  // hex file for the code RAM (one 16-bit word per line)
-  parameter DATA_FILE = ""   // hex file for the data RAM
+  parameter DATA_FILE = "",  // hex file for the data RAM
+  parameter SPW       = 5,   // data stack address bits
+  parameter RPW       = 5    // return stack address bits
 ) (
   input  wire          clk,
   input  wire          rst,
@@ -79,6 +81,8 @@ module miser16cpu_soc #(
   miser16cpu #(
     .PW       (PW),
     .AW       (AW),
+    .SPW      (SPW),
+    .RPW      (RPW),
     .HAS_A    (HAS_A),
     .HAS_CARRY(HAS_CARRY),
     .IO_WRITE (IO_WRITE),

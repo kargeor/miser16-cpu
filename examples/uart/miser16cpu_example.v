@@ -1,25 +1,32 @@
-// Miser 16 CPU example SoC with 512 words each of instruction and data RAM.
+// Miser 16 CPU example SoC with 512 words of each RAM by default.
 // DIV is the number of system clocks per serial bit. Use a positive integer.
 // The default is short for simulation. Set it to round(clock_hz / baud) on a board.
 `default_nettype none
 module miser16cpu_example #(
-  parameter IO_READ   = 1,
-  parameter IO_WAIT   = 1,
-  parameter LOADER    = 0,
-  parameter MUL       = 0,
-  parameter DIV       = 8,
-  parameter CODE_FILE = "",
-  parameter DATA_FILE = "",
-  parameter ENABLE_RX = 0    // optional blocking receive register, requires IO_READ and IO_WAIT
+  parameter IO_READ       = 1,
+  parameter IO_WAIT       = 1,
+  parameter LOADER        = 0,
+  parameter MUL           = 0,
+  parameter DIV           = 8,
+  parameter CODE_FILE     = "",
+  parameter DATA_FILE     = "",
+  parameter ENABLE_RX     = 0,   // optional blocking receive register, requires IO_READ and IO_WAIT
+  parameter PW            = 9,
+  parameter AW            = 9,
+  parameter SPW           = 5,
+  parameter RPW           = 5,
+  parameter HAS_A         = 1,
+  parameter HAS_CARRY     = 1,
+  parameter CYCLE_COUNTER = 0    // optional compiler test ports, omitted from the FPGA demos
 ) (
-  input  wire        clk,
-  input  wire        rst,
-  output reg  [15:0] led,
-  output wire        uart_tx,
-  input  wire        ld_we,
-  input  wire [ 8:0] ld_addr,
-  input  wire [15:0] ld_data,
-  input  wire        uart_rx
+  input  wire          clk,
+  input  wire          rst,
+  output reg  [  15:0] led,
+  output wire          uart_tx,
+  input  wire          ld_we,
+  input  wire [PW-1:0] ld_addr,
+  input  wire [  15:0] ld_data,
+  input  wire          uart_rx
 );
 
   // ---------------------------------------------------------------------------
@@ -41,9 +48,38 @@ module miser16cpu_example #(
   reg busy;
   wire io_ready;
   wire [15:0] io_rdata;
-  wire [15:0] status = (io_re && io_addr == STATUS_PORT) ? {15'd0, busy} : 16'd0;
+  wire [15:0] status;
+  wire [15:0] tx_status = (io_re && io_addr == STATUS_PORT) ? {15'd0, busy} : 16'd0;
+
+  // Match the compiler's cycle ports when requested. A low-word read
+  // snapshots the high word so a rollover between reads cannot tear it.
+  generate
+    if (CYCLE_COUNTER) begin : timer
+      reg [31:0] cycles;
+      reg [15:0] high_word;
+      always @(posedge clk) begin
+        if (rst) begin
+          cycles    <= 0;
+          high_word <= 0;
+        end else begin
+          cycles <= cycles + 1'b1;
+          if (io_re && io_addr == 15'h4010) high_word <= cycles[31:16];
+        end
+      end
+      assign status = (io_re && io_addr == 15'h4010) ?
+          cycles[15:0] : (io_re && io_addr == 15'h4011) ? high_word : tx_status;
+    end else begin : no_timer
+      assign status = tx_status;
+    end
+  endgenerate
 
   miser16cpu_soc #(
+    .PW       (PW),
+    .AW       (AW),
+    .SPW      (SPW),
+    .RPW      (RPW),
+    .HAS_A    (HAS_A),
+    .HAS_CARRY(HAS_CARRY),
     .IO_WRITE (1),
     .IO_READ  (IO_READ),
     .IO_WAIT  (IO_WAIT),
