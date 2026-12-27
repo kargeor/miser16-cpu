@@ -29,13 +29,24 @@ See the [user guide](docs/user-guide.md) for optimization options, I/O, profilin
 
 ## Where the C front end comes from
 
-The first build downloads [widcc at revision `3d8385c`](https://github.com/fuhsnn/widcc/tree/3d8385c5841ed32a17f7d6b846ebcf7d1d958404).
-The [fetch script](tools/fetch_frontend.py) checks the SHA-256 digest of each of seven C files,
-one header and the license. It then applies the [Miser 16 port](tools/widcc_port.py) for
-word addressing, 16-bit integers and pointers, and volatile I/O.
+miser16cc uses [widcc](https://github.com/fuhsnn/widcc/tree/3d8385c5841ed32a17f7d6b846ebcf7d1d958404),
+a descendant of [chibicc](https://github.com/rui314/chibicc), to preprocess, parse and type-check C.
+The [Miser back end](src) takes the resulting syntax tree, optimizes the program and generates
+Miser 16 instructions. The [target headers and runtime](src/lib.cpp) also live in this repository.
 
-The generated files stay in the Git-ignored `fe/` directory. Each build verifies them before
-compiling. A complete, verified copy works offline, including after `make clean`. If the check
+The repository contains the [fetch script](tools/fetch_frontend.py) and the
+[Miser port](tools/widcc_port.py). The upstream sources stay out of Git.
+On the first build, the script downloads widcc revision `3d8385c`, verifies each input with
+SHA-256 and writes the following files to `fe/`.
+
+| How the build uses widcc | Files |
+|---|---|
+| Copies unchanged | `hashmap.c`, `strings.c`, `unicode.c` |
+| Adapts for word addressing, 16-bit integers and pointers, and volatile I/O | `parse.c`, `preprocess.c`, `tokenize.c`, `type.c`, `widcc.h` |
+| Preserves the full MIT notice | `LICENSE` becomes `LICENSE-widcc` |
+
+Each build verifies the files in `fe/` before compiling.
+A complete, verified copy works offline, including after `make clean`. If the check
 fails, move `fe/` aside to preserve any edits and run `make` again.
 
 For an offline first build, download the [pinned source archive](https://codeload.github.com/fuhsnn/widcc/tar.gz/3d8385c5841ed32a17f7d6b846ebcf7d1d958404)
@@ -57,10 +68,20 @@ make test
 The [feature tests](test/c) run six C programs under seven compiler configurations.
 They cover control flow, data layout, arithmetic, library calls, assembly functions and volatile accesses.
 
-## Licensing
+## Licensing and redistribution
 
-The Miser-specific [compiler back end](src), runtime, port and build scripts use the
-[project MIT license](../LICENSE). The compiled `miser16cc` executable also contains the adapted
-widcc front end, based on chibicc, copyright 2019 Rui Ueyama and 2023 Hsiang-Ying Fu.
-The build preserves the [upstream MIT notice](https://github.com/fuhsnn/widcc/blob/3d8385c5841ed32a17f7d6b846ebcf7d1d958404/LICENSE)
-in `fe/LICENSE-widcc`. Include both notices when distributing the compiler binary.
+The Miser-specific code uses the [project MIT license](../LICENSE). The `miser16cc` executable
+links in the adapted widcc front end. The [widcc license](https://github.com/fuhsnn/widcc/blob/3d8385c5841ed32a17f7d6b846ebcf7d1d958404/LICENSE)
+uses the same MIT terms with these copyright notices.
+
+> Copyright (c) 2019 Rui Ueyama<br>
+> Copyright (c) 2023 Hsiang-Ying Fu
+
+When distributing the compiler binary, include both `../LICENSE` and `fe/LICENSE-widcc`
+in the package. Keep `LICENSE-widcc` with any copies of the front-end sources.
+
+Upstream [`unicode.c`](https://github.com/fuhsnn/widcc/blob/3d8385c5841ed32a17f7d6b846ebcf7d1d958404/unicode.c)
+uses [Unicode 15.1 identifier tables](https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt)
+and credits Markus Kuhn’s [`wcwidth.c`](https://www.cl.cam.ac.uk/~mgk25/ucs/wcwidth.c)
+for character widths. When packaging the front end or compiler, include the
+[Unicode copyright and permission notice](https://www.unicode.org/license.txt) and retain that credit.
