@@ -76,7 +76,7 @@ def fields(ins):
 LEGAL_FN = {0: set(range(8)), 1: {0, 1, 2, 3}, 2: {0, 1}, 3: {1, 3, 5, 7}}
 
 def legal(ins, opts=DEFAULT_OPTS):
-    """None if the encoding is legal for these core options (ISA.md sections 2 and 4), else the reason."""
+    """None if the encoding is legal for these core options (docs/ISA.md sections 2 and 4), else the reason."""
     o = dict(DEFAULT_OPTS, **opts)
     if ins >> 15: return None
     if ins >> 14 == 0:
@@ -141,7 +141,7 @@ def check(prog, opts=DEFAULT_OPTS):
             raise SystemExit(f'hazard at {a}: the word after a load or multiply issue must not return or jna')
 
 def lit_words(n):
-    """Literal value -> list of instruction words (1, 2 or 3; see ISA.md section 3)."""
+    """Literal value -> list of instruction words (1, 2 or 3, see docs/ISA.md section 3)."""
     n &= 0xffff
     def one(v): return 0x8000 | (v & 0x7fff)
     if n <= 0x3fff or n >= 0xc000: return [one(n)]

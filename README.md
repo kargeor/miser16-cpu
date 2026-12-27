@@ -220,6 +220,9 @@ An extra output register would delay `N` by one clock.
 
 ## Instruction set
 
+The [ISA 1.0 specification](docs/ISA.md) defines the instruction encodings, stack behavior,
+memory access rules, calling convention and I/O timing.
+
 The default core has **36 named single-word instructions** — one literal, four branches
 and 31 ALU instructions. Enabling `MUL` adds `mul` and `mulh` for **38**.
 The tables count `q` and `r@` once because they share an encoding. Operand values
