@@ -60,6 +60,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends iverilog
           make -C examples/uart test
 
+      - name: Test the three-pin case swap at 115200 baud
+        run: make test-board
+
   synth:
     name: MachXO2 resources and timing
     runs-on: ubuntu-24.04
@@ -86,6 +89,14 @@ jobs:
       - name: Show utilization and the slowest clocked path
         if: ${{ !cancelled() && hashFiles('build/synth/summary.md') != '' }}
         run: cat build/synth/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pack and verify the three-pin MachXO2 bitstream
+        env:
+          YOSYS: yowasp-yosys
+          NEXTPNR: yowasp-nextpnr-machxo2
+        run: |
+          make bitstream
+          cat build/bitstream/summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save the reports and tool logs
         if: ${{ !cancelled() }}

@@ -11,6 +11,7 @@ The tools below are only needed for simulation and verification.
 | `python3 verify/formal.py` | Two bounded proofs from reset | Yosys with the built-in SAT solver |
 | `python3 verify/run.py --all` | Assembler, RTL, random and formal checks | Icarus Verilog, Yosys with CXXRTL headers and a C++14 compiler |
 | `make -C examples/uart test` | C greeting on the UART and LED pins in three configurations | [Compiler build tools](../compiler/README.md#build-and-run), Icarus Verilog and `awk` |
+| `make test-board` | [Three-pin MachXO2](../fpga/machxo2/README.md) startup, UART case swap for all 256 bytes and LED toggles | Compiler build tools, Icarus Verilog and `awk` |
 
 The scripts exit with a nonzero status on failure. Generated files go under `build/`.
 For Yosys, the scripts try `yowasp-yosys` first and then `yosys`. Set `YOSYS` or `CXX`
@@ -27,7 +28,9 @@ from a clean checkout.
 JOBS=2 python3 verify/run.py --all
 make -C compiler -j2 test
 make -C examples/uart test
+make test-board
 make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
+make bitstream YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 ```
 
 The CPU job also checks for known local-only paths in Git, including private notes,
@@ -39,7 +42,9 @@ on the example SoC with hardware wait states, software polling and the program l
 The synthesis job builds the default firmware and checks the routed SoC at 25 MHz.
 The [report script](../fpga/machxo2/synth.py) checks block RAM inference and
 write-first behavior on both ports. It uses the final clocked path from nextpnr,
-excluding asynchronous I/O paths. Only the reports and tool logs are uploaded.
+excluding asynchronous I/O paths. It also routes the three-pin board design,
+unpacks the SRAM image, checks oscillator and RAM settings and verifies that
+repacking gives the same bytes. Only the timing example's reports and logs are uploaded.
 
 ## Follow one program
 

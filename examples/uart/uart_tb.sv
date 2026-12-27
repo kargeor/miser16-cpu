@@ -27,6 +27,7 @@ module uart_tb #(
     .clk    (clk),
     .rst    (rst),
     .led    (led),
+    .uart_rx(1'b1),
     .uart_tx(uart_tx),
     .ld_we  (ld_we),
     .ld_addr(ld_addr),

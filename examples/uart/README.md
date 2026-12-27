@@ -59,10 +59,15 @@ the [peripherals](miser16cpu_example.v).
 | `0xC000` | `0x4000` | Write | Set all 16 LED outputs |
 | `0xC001` | `0x4001` | Write | Transmit the low eight bits, least significant bit first |
 | `0xC002` | `0x4002` | Read | Bit 0 is high from the start bit through the stop bit |
+| `0xC003` | `0x4003` | Read | With `ENABLE_RX=1`, wait for a byte and consume it |
 
 The build defines `UART_WAITS` when `IO_WAIT=1`, so `uart_send` can write successive
 bytes without polling. With `IO_WAIT=0`, a write while busy loses the byte. All three
 configurations enable `IO_READ` so the program can check when the last frame ends.
+
+The [three-pin MachXO2 demo](../../fpga/machxo2/README.md) also enables the receiver.
+It needs `IO_READ=1`, `IO_WAIT=1` and at least four clocks per bit. Tie `uart_rx`
+high for the default transmit-only example.
 
 ## Connect an FPGA
 

@@ -15,6 +15,7 @@ module machxo2_hello (
     .clk    (clk),
     .rst    (rst),
     .led    (led),
+    .uart_rx(1'b1),
     .uart_tx(uart_tx),
     .ld_we  (1'b0),
     .ld_addr(9'd0),

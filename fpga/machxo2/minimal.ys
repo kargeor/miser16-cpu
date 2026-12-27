@@ -1,0 +1,8 @@
+read_verilog miser16cpu.v rtl/miser16cpu_soc.v examples/uart/miser16cpu_example.v fpga/machxo2/minimal.v
+synth_lattice -family xo2 -top machxo2_minimal
+# Initialize the four startup flip-flops through the device global reset.
+select -assert-count 4 t:TRELLIS_FF n:startup* %i
+setparam -set GSR "ENABLED" t:TRELLIS_FF n:startup* %i
+check -assert
+write_json build/bitstream/mapped.json
+tee -o build/bitstream/stats.json stat -json -top machxo2_minimal

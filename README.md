@@ -13,7 +13,8 @@ Miser keeps the top of the stack in a register and lets the FPGA's block RAM sup
 The default core executes each instruction in **one clock**, including taken branches.
 
 [Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) ·
-[Hello World on the SoC](#hello-world-on-the-example-soc) · [MachXO2 synthesis](#machxo2-synthesis) ·
+[Hello World on the SoC](#hello-world-on-the-example-soc) · [Three-pin demo](#three-pin-machxo2-demo) ·
+[MachXO2 synthesis](#machxo2-synthesis) ·
 [Instruction set](#instruction-set)
 
 ## Inside the CPU
@@ -277,9 +278,36 @@ The LEDs change to `0x00AA` once the last stop bit has gone out. Run
 the program loader. The [SoC guide](examples/uart/README.md) covers the I/O
 addresses, waveforms and baud rate.
 
+## Three-pin MachXO2 demo
+
+Type `Hello, FPGA!` at **115200 baud, 8N1** and the CPU sends back `hELLO, fpga!`.
+The [C program](fpga/machxo2/swapcase.c) swaps the case of ASCII letters, passes
+all other bytes through and toggles the LED for each byte.
+
+The [hardware top](fpga/machxo2/minimal.v) runs on the internal oscillator of
+the **LCMXO2-1200HC-6TG100C**. It resets itself at startup and needs just three user pins.
+
+| Signal | TG100 pin | Connect to |
+|---|---:|---|
+| TX | 19 | 3.3 V USB-UART RX |
+| RX | 18 | 3.3 V USB-UART TX |
+| LED | 17 | Series resistor and LED to ground |
+
+Check the [reference pinout](fpga/machxo2/minimal.lpf) against your board first.
+The [hardware guide](fpga/machxo2/README.md) covers power, common ground, tools,
+JTAG loading and oscillator tolerance.
+
+```sh
+make test-board   # Simulate all 256 byte values at the UART pins
+make bitstream    # Generate and verify build/bitstream/swapcase.bit
+```
+
+The build leaves the FPGA untouched. The demo has passed simulation and bitstream
+checks. Physical board testing is still pending.
+
 ## MachXO2 synthesis
 
-Build the same C program and route the [complete UART and LED SoC](fpga/machxo2/hello.v)
+For a separate timing experiment, `make synth` routes the [Hello World SoC](fpga/machxo2/hello.v)
 on a **Lattice LCMXO2-1200HC-6TG100C**. The target is 25 MHz with a 115,200 baud UART.
 With the [compiler prerequisites](compiler/README.md#build-and-run), `awk`, Yosys
 and `nextpnr-machxo2` on your path, run this from the repository root.
@@ -301,7 +329,7 @@ SoC, including both memories, UART and LEDs. Tool versions and placement affect 
 
 | Packed logic sites | Flip-flops | Block RAMs | Post-route Fmax | Setup slack at 25 MHz |
 |---:|---:|---:|---:|---:|
-| 370 / 1,280 | 84 / 1,280 | 3 / 7 | 61.81 MHz | +23.82 ns |
+| 370 / 1,280 | 84 / 1,280 | 3 / 7 | 62.56 MHz | +24.02 ns |
 
 Yosys mapped 286 LUT4s and 29 carry cells before packing. The packed site count
 includes carry logic. One block RAM holds instructions and two hold data and stacks.

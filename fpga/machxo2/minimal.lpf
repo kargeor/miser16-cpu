@@ -1,0 +1,8 @@
+# LCMXO2-1200HC-6TG100C reference wiring. TQFP100 package pins, VCCIO3 = 3.3 V.
+# The idle UART line is high. TX and the active-high LED use slow slew.
+LOCATE COMP "uart_tx" SITE "19";
+IOBUF PORT "uart_tx" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+LOCATE COMP "uart_rx" SITE "18";
+IOBUF PORT "uart_rx" IO_TYPE=LVCMOS33 PULLMODE=UP;
+LOCATE COMP "led" SITE "17";
+IOBUF PORT "led" IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
