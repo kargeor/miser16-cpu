@@ -59,3 +59,43 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog
           make -C examples/uart test
+
+  synth:
+    name: MachXO2 resources and timing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned MachXO2 tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv "$RUNNER_TEMP/synth"
+          "$RUNNER_TEMP/synth/bin/python" -m pip install --only-binary=:all: -r fpga/machxo2/requirements.txt
+          echo "$RUNNER_TEMP/synth/bin" >> "$GITHUB_PATH"
+
+      - name: Synthesize and route the UART SoC for LCMXO2-1200HC-6TG100C
+        env:
+          YOSYS: yowasp-yosys
+          NEXTPNR: yowasp-nextpnr-machxo2
+        run: make -j2 synth
+
+      - name: Show utilization and the slowest clocked path
+        if: ${{ !cancelled() && hashFiles('build/synth/summary.md') != '' }}
+        run: cat build/synth/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the reports and tool logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: machxo2-reports
+          retention-days: 7
+          path: |
+            build/synth/summary.md
+            build/synth/stats.json
+            build/synth/report.json
+            build/synth/yosys.log
+            build/synth/nextpnr.log

@@ -1,0 +1,2 @@
+# Timing experiment only. The remaining I/O pins are auto-placed.
+LOCATE COMP "clk" SITE "88";

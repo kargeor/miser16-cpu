@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo/logo.png" width="224" alt="Miser 16 CPU logo">
+  <img src="docs/logo/logo.png" width="336" alt="Miser 16 CPU logo">
 </p>
 
 <h1 align="center">Miser 16 CPU</h1>
@@ -13,7 +13,8 @@ Miser keeps the top of the stack in a register and lets the FPGA's block RAM sup
 The default core executes each instruction in **one clock**, including taken branches.
 
 [Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) ·
-[Hello World on the SoC](#hello-world-on-the-example-soc) · [Instruction set](#instruction-set)
+[Hello World on the SoC](#hello-world-on-the-example-soc) · [MachXO2 synthesis](#machxo2-synthesis) ·
+[Instruction set](#instruction-set)
 
 ## Inside the CPU
 
@@ -275,6 +276,46 @@ The LEDs change to `0x00AA` once the last stop bit has gone out. Run
 `make -C examples/uart test` to try hardware wait states, software polling and
 the program loader. The [SoC guide](examples/uart/README.md) covers the I/O
 addresses, waveforms and baud rate.
+
+## MachXO2 synthesis
+
+Build the same C program and route the [complete UART and LED SoC](fpga/machxo2/hello.v)
+on a **Lattice LCMXO2-1200HC-6TG100C**. The target is 25 MHz with a 115,200 baud UART.
+With the [compiler prerequisites](compiler/README.md#build-and-run), `awk`, Yosys
+and `nextpnr-machxo2` on your path, run this from the repository root.
+
+```sh
+make synth
+```
+
+To use the same [pinned tools](fpga/machxo2/requirements.txt) as GitHub Actions, run the
+following commands in a Python virtual environment.
+
+```sh
+python3 -m pip install --only-binary=:all: -r fpga/machxo2/requirements.txt
+make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
+```
+
+One run with Yosys 0.72, nextpnr 0.11.1 and seed 1 gave these results for the entire
+SoC, including both memories, UART and LEDs. Tool versions and placement affect the results.
+
+| Packed logic sites | Flip-flops | Block RAMs | Post-route Fmax | Setup slack at 25 MHz |
+|---:|---:|---:|---:|---:|
+| 370 / 1,280 | 84 / 1,280 | 3 / 7 | 61.81 MHz | +23.82 ns |
+
+Yosys mapped 286 LUT4s and 29 carry cells before packing. The packed site count
+includes carry logic. One block RAM holds instructions and two hold data and stacks.
+The build fails if either data RAM port loses write-first behavior or timing misses 25 MHz.
+
+Read `build/synth/summary.md` for the slowest clocked path and its routing delay.
+Each [GitHub Actions run](https://github.com/kargeor/miser16-cpu/actions/workflows/tests.yml)
+shows the summary and keeps the **machxo2-reports** download for seven days.
+It includes the Yosys cell counts (`stats.json`), nextpnr utilization and timing
+(`report.json`) and both tool logs.
+
+Only the [clock pin](fpga/machxo2/hello.lpf) is fixed. The other pins are placed
+automatically. These estimates cover internal timing only. A board build needs
+its own pin assignments and I/O constraints.
 
 ## Connect the core
 

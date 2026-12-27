@@ -19,13 +19,15 @@ to select a particular executable. Use `JOBS=2` to limit parallel builds and pro
 ## GitHub Actions
 
 The [Tests workflow](../.github/workflows/tests.yml) runs on pushes, pull requests
-and manual dispatches. To reproduce its two jobs locally, run the following commands
+and manual dispatches. To reproduce its three jobs locally, install the
+[MachXO2 tools](../README.md#machxo2-synthesis) and run the following commands
 from a clean checkout.
 
 ```sh
 JOBS=2 python3 verify/run.py --all
 make -C compiler -j2 test
 make -C examples/uart test
+make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 ```
 
 The CPU job also checks for known local-only paths in Git, including private notes,
@@ -33,7 +35,11 @@ downloaded sources and build outputs. Review the origin of new files separately.
 The compiler job fetches and verifies the [widcc front end](../compiler/README.md#where-the-c-front-end-comes-from)
 and runs 42 tests in the compiler simulator. It then runs [Hello World](../examples/uart/README.md)
 on the example SoC with hardware wait states, software polling and the program loader.
-Neither job publishes binaries or generated sources.
+
+The synthesis job builds the default firmware and checks the routed SoC at 25 MHz.
+The [report script](../fpga/machxo2/synth.py) checks block RAM inference and
+write-first behavior on both ports. It uses the final clocked path from nextpnr,
+excluding asynchronous I/O paths. Only the reports and tool logs are uploaded.
 
 ## Follow one program
 
