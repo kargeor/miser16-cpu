@@ -99,9 +99,10 @@ The FPGA examples leave this optional counter disabled.
 |---|---|
 | `-O0` | quick compile, no inlining, no loop optimization |
 | `-O1` | default, also `-Os`: smallest code that is not slow. Repeated sequences become subroutines, except in loops |
-| `--compact` | With `-O1`, share repeated sequences even inside loops. This can trade speed for a smaller program. |
+| `--compact` | With `-O1`, share repeated sequences even inside loops. Fold read-only globals, constant arguments and unused returns when the compiler can see all uses. This can trade speed for a smaller program. |
+| `--max-bytes N` | With `--compact --profile FILE`, spend spare instruction bytes on the most frequently executed shared code. The limit excludes data RAM. |
 | `-O2` | fast code: more inlining, loops turned around, nothing shared. If the code then does not fit in `PW`, the parts that run least are shared until it does |
-| `--beam N` | search width of the code generator, default 24. `--beam 60` takes about twice as long and saves around half a percent; 8 to 16 is quicker |
+| `--beam N` | Search width of the code generator. The default is 24, or 60 with `--compact`. A wider search can take longer to compile. An explicit width overrides either default. |
 | `-I DIR`, `-D NAME[=VALUE]` | as usual |
 | `--run [N]` | run on the model, at most N cycles (default 100 million). Prints UART output, cycles and `T`, the return value of main |
 | `-v` | words and stack items per function |
@@ -181,6 +182,30 @@ When a program is too large for `-O2` as a whole, a profile puts the speed where
 
 Functions with more than the share `--hot` of all cycles are built for speed (`--hot-opt 2`, or the milder 1), the others
 for size, and the linker shares code in the least used places until the program fits.
+
+### Profile-guided inlining with a code limit
+
+For a compact build, first run a representative input on the simulator.
+The profile records how often each instruction executed. Give the linker
+a byte limit on the second pass. For example, a limit of 5,998 bytes
+allows up to 2,999 instruction words.
+
+```sh
+./miser16cc big.c -O1 --compact --pw 12 --aw 12 -o train --run --write-profile big.prof
+./miser16cc big.c -O1 --compact --pw 12 --aw 12 -o big --profile big.prof --max-bytes 5998
+```
+
+The linker starts with the same compact program. It ranks calls to
+compiler-generated helpers by estimated cycles saved per extra word,
+then puts the original instructions back at the busiest sites that fit.
+Other callers continue sharing the helper. The hardware limit still applies,
+and an odd byte left over cannot hold another instruction.
+
+Keep the compiler and options the same for both passes. Initial data can
+change if the instruction image stays identical. The compiler rejects a
+stale instruction profile or a limit smaller than the compact image.
+Changing the workload can change which call sites are worth expanding.
+Measure the result on a separate input whenever possible.
 
 ## Writing small code
 

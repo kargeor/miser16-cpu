@@ -424,11 +424,11 @@ its own pin assignments and I/O constraints.
 
 The default Miser system uses **8.0% fewer LUT4s on MachXO2** and
 **18.0% fewer synthesized LUTs on Artix-7** than SERV. On the standard
-CoreMark® build, Miser completes **14.47× as many iterations per clock**.
+CoreMark® build, Miser completes **15.40× as many iterations per clock**.
 The smallest CoreMark executable comes from SERV + C and QERV + C with
 GCC `-Os`.
 
-**SERV is the reference.** Positive percentages mean fewer resources,
+**SERV is the reference for the six-CPU tables.** Positive percentages mean fewer resources,
 cycles or bytes, or a higher clock rate or throughput. Each difference
 uses SERV's unrounded value as the denominator. Where SERV uses zero
 DSPs, we show counts only.
@@ -439,13 +439,14 @@ DSPs, we show counts only.
   fetch aligner. Each pair shares one executable per build.
 
 [GitHub Actions](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
-runs both benchmark jobs on pushes to `main`, pull requests and manual runs.
+runs three benchmark jobs on pushes to `main`, pull requests and manual runs.
 Each job publishes a summary and keeps Markdown and JSON reports for seven days.
 
 | Run locally | What runs in Actions | Artifact |
 |---|---|---|
 | [`make compare-ci`](docs/machxo2.md#automated-benchmarks) | 240 MachXO2 routes, Artix-7 synthesis, 18 small C simulations and [11 regression checks](bench/ci.py) | `cpu-benchmarks` |
 | [`make coremark`](docs/coremark.md) | Six configurations × two build profiles × two seed sets in Verilator | `coremark-results` |
+| [`make coremark-profile`](docs/coremark.md#profile-guided-inlining-experiment) | Train on validation data, then test standard, compact and guided builds on both Miser variants | `coremark-profile-results` |
 
 The runners fetch pinned external sources into ignored directories.
 [CoreMark](docs/coremark.md#source-boundaries), [SERV and QERV](docs/machxo2.md#one-upstream-checkout)
@@ -525,13 +526,13 @@ Docker setup for `make compare-artix7`. Artix-7 routing runs locally.
 The [same C loops](bench/workload.c) run on each configuration in RTL
 simulation. Both CRCs process 256 bytes. The sum adds 128 unsigned 32-bit
 words. Timing starts at the marker write and ends at the final result
-write. At 25 MHz, CRC-32 takes 3.63 ms on Miser and 37.35 ms on SERV.
+write. At 25 MHz, CRC-32 takes 2.46 ms on Miser and 37.35 ms on SERV.
 
 | Timed cycles | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
 |---|---:|---:|---:|---:|---:|---:|
 | CRC-16 | 1,244,994 | 29,559 (+97.6%) | 29,559 (+97.6%) | 370,282 (+70.3%) | 1,263,436 (−1.5%) | 388,724 (+68.8%) |
-| CRC-32 | 933,816 | 90,850 (+90.3%) | 90,850 (+90.3%) | 280,204 (+70.0%) | 955,844 (−2.4%) | 302,232 (+67.6%) |
-| Sum 128 words | 40,560 | 3,335 (+91.8%) | 3,335 (+91.8%) | 12,660 (+68.8%) | 41,074 (−1.3%) | 13,174 (+67.5%) |
+| CRC-32 | 933,816 | 61,457 (+93.4%) | 61,457 (+93.4%) | 280,204 (+70.0%) | 955,844 (−2.4%) | 302,232 (+67.6%) |
+| Sum 128 words | 40,560 | 2,947 (+92.7%) | 2,947 (+92.7%) | 12,660 (+68.8%) | 41,074 (−1.3%) | 13,174 (+67.5%) |
 
 ### Executable code size in bytes
 
@@ -543,13 +544,13 @@ loops use `-O2` and produce identical Miser binaries with and without
 | Code bytes | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
 |---|---:|---:|---:|---:|---:|---:|
 | CRC-16 | 148 | 102 (+31.1%) | 102 (+31.1%) | 148 (0.0%) | 108 (+27.0%) | 108 (+27.0%) |
-| CRC-32 | 148 | 192 (−29.7%) | 192 (−29.7%) | 148 (0.0%) | 116 (+21.6%) | 116 (+21.6%) |
-| Sum 128 words | 128 | 148 (−15.6%) | 148 (−15.6%) | 128 (0.0%) | 102 (+20.3%) | 102 (+20.3%) |
+| CRC-32 | 148 | 150 (−1.4%) | 150 (−1.4%) | 148 (0.0%) | 116 (+21.6%) | 116 (+21.6%) |
+| Sum 128 words | 128 | 124 (+3.1%) | 124 (+3.1%) | 128 (0.0%) | 102 (+20.3%) | 102 (+20.3%) |
 
-The compiler now [prepares large constants before a 32-bit add](docs/machxo2.md#work-done-at-a-common-clock)
-so the low word's carry reaches the high word. This shrank the sum program
-from 290 to **148 bytes** and reduced its temporary RAM from 12 words to one.
-The savings come from input generation, outside the timed loop.
+The compiler now [inlines the one-bit shift in CRC-32 and simplifies array indexing](docs/machxo2.md#work-done-at-a-common-clock).
+CRC-32 takes **32.4% fewer cycles** than in `d9ccbf7`. The sum fits in
+**124 bytes**, four bytes less than SERV. Both programs keep their
+temporaries on the hardware stacks without spilling to local RAM.
 
 Use `make compare` for the MachXO2 and C results, or `make compare-area`
 for hardware only. Add `MAPPING=stock`, `abc` or `short` to try the other
@@ -569,30 +570,47 @@ They exceed the MachXO2-1200's on-chip capacity. The projections assume
 unchanged memory latency in cycles and are independent of the FPGA Fmax estimates.
 
 **Standard builds** use miser16cc 1.0 `-O1` and RV32 GCC 15.2.0 `-O3`.
-Enabling MUL more than doubles Miser's throughput per clock here.
+Enabling MUL raises Miser's throughput per clock by 92.0%.
 
 | CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
 |---|---:|---:|---:|---:|
 | SERV | 16,844 (ref.) | 0.024182 | 0.605 | 1.00× (ref.) |
-| Miser | 8,188 (+51.4%) | 0.349934 | 8.748 | 14.47× (+1,347.1%) |
-| Miser + MUL | 8,188 (+51.4%) | 0.714904 | 17.873 | 29.56× (+2,856.4%) |
+| Miser | 8,188 (+51.4%) | 0.372354 | 9.309 | 15.40× (+1,439.8%) |
+| Miser + MUL | 8,180 (+51.4%) | 0.715056 | 17.876 | 29.57× (+2,857.0%) |
 | QERV | 16,844 (0.0%) | 0.079379 | 1.984 | 3.28× (+228.3%) |
 | SERV + C | 11,968 (+28.9%) | 0.024040 | 0.601 | 0.99× (−0.6%) |
 | QERV + C | 11,968 (+28.9%) | 0.077876 | 1.947 | 3.22× (+222.0%) |
 
 **Size-optimized builds** add `--compact` for Miser and use GCC `-Os`.
-RV32IC needs 5,400 bytes, 26.3% less code than compact Miser. SERV and
+RV32IC needs 5,400 bytes, 9.2% less code than compact Miser. SERV and
 QERV both spend extra cycles fetching instructions that start halfway
 through a 32-bit word.
 
 | CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
 |---|---:|---:|---:|---:|
 | SERV | 8,136 (ref.) | 0.021189 | 0.530 | 1.00× (ref.) |
-| Miser | 7,326 (+10.0%) | 0.303294 | 7.582 | 14.31× (+1,331.3%) |
-| Miser + MUL | 7,160 (+12.0%) | 0.546863 | 13.672 | 25.81× (+2,480.8%) |
+| Miser | 5,944 (+26.9%) | 0.310704 | 7.768 | 14.66× (+1,366.3%) |
+| Miser + MUL | 5,882 (+27.7%) | 0.557341 | 13.934 | 26.30× (+2,530.3%) |
 | QERV | 8,136 (0.0%) | 0.069481 | 1.737 | 3.28× (+227.9%) |
 | SERV + C | 5,400 (+33.6%) | 0.021019 | 0.525 | 0.99× (−0.8%) |
 | QERV + C | 5,400 (+33.6%) | 0.067680 | 1.692 | 3.19× (+219.4%) |
+
+#### Profile-guided inlining under 6,000 bytes
+
+With a 5,998-byte limit, the compact builds leave 54 bytes free on Miser
+and 116 bytes on Miser + MUL. The linker spends those bytes on inlining
+the most frequently called pieces of shared code.
+[`make coremark-profile`](docs/coremark.md#profile-guided-inlining-experiment)
+trains on the validation input and measures throughput on the performance
+input. Both inputs run the same guided instruction image in RTL.
+
+| CPU | Compact → guided bytes | Compact CoreMark/MHz | Guided CoreMark/MHz | Gain vs compact | Guided at 25 MHz (projected) |
+|---|---:|---:|---:|---:|---:|
+| Miser | 5,944 → 5,998 | 0.310704 | 0.352169 | +13.3% | 8.804 |
+| Miser + MUL | 5,882 → 5,998 | 0.557341 | 0.641888 | +15.2% | 16.047 |
+
+Each gain uses that CPU's compact build as its baseline. The six-CPU
+tables above use no profile training.
 
 See the [CoreMark guide](docs/coremark.md) for memory sizes, iterations,
 compiler flags, CRCs and source verification. CoreMark is a registered

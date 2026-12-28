@@ -22,6 +22,8 @@ def arguments():
     parser.add_argument("-D", action="append", default=[], metavar="NAME[=VALUE]")
     parser.add_argument("-O", choices=list("012s"), default="1", help="optimization level (default 1)")
     parser.add_argument("--compact", action="store_true", help="share repeated code inside loops")
+    parser.add_argument("--profile", type=Path, help="use a miser16cc execution profile")
+    parser.add_argument("--max-bytes", type=int, help="profile-guided compact code budget")
     parser.add_argument("--byte-sizeof", action="store_true", help="count bytes in sizeof")
     parser.add_argument("--pw", type=int, default=9, help="instruction address bits (9 to 12)")
     parser.add_argument("--aw", type=int, default=9, help="data address bits (9 to 14)")
@@ -58,6 +60,10 @@ def build(args, work):
     for name in ("mul", "no_a", "no_carry", "compact", "byte_sizeof"):
         if getattr(args, name):
             flags.append("--" + name.replace("_", "-"))
+    if args.profile is not None:
+        flags.extend(["--profile", str(args.profile.resolve())])
+    if args.max_bytes is not None:
+        flags.extend(["--max-bytes", str(args.max_bytes)])
     flags.extend("-D" + define for define in args.D)
     flags.extend("-I" + directory for directory in args.I)
     params["CODE_WORDS"] = build_firmware(args.sources, work, args.pw, args.aw, flags)

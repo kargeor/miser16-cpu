@@ -30,6 +30,10 @@ jobs:
             target: coremark
             reports: build/cm
             artifact: coremark-results
+          - title: Profile-guided CoreMark on Miser and Miser + MUL
+            target: coremark-profile
+            reports: build/cm-profile
+            artifact: coremark-profile-results
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,10 +43,13 @@ jobs:
         run: |
           git check-ignore -q build/serv/rtl/serv_top.v
           git check-ignore -q build/eembc-coremark/core_main.c
+          git check-ignore -q compiler/coremark/src/core_main.c
+          git check-ignore -q compiler/validation.prof
           git check-ignore -q compiler/fe/parse.c
           unexpected=$(git --icase-pathspecs ls-files -- build/ compiler/fe/ compiler/build/ \
             compiler/miser16cc 'compiler/widcc*.tar.gz' .gitmodules \
             ':(glob)**/serv/**' ':(glob)**/qerv/**' ':(glob)**/coremark/**' \
+            ':(glob)**/eembc-coremark/**' ':(glob)**/*.prof' ':(glob)**/*.profile' \
             ':(glob)**/serv_*.v' ':(glob)**/qerv_*.v' ':(glob)**/coremark.h' \
             ':(glob)**/core_main.c' ':(glob)**/core_list_join.c' ':(glob)**/core_matrix.c' \
             ':(glob)**/core_state.c' ':(glob)**/core_util.c')
@@ -65,12 +72,13 @@ jobs:
           echo "$RUNNER_TEMP/bench/bin" >> "$GITHUB_PATH"
 
       - name: Install Verilator for CoreMark
-        if: matrix.target == 'coremark'
+        if: startsWith(matrix.target, 'coremark')
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends verilator
 
       - name: Verify and unpack xPack RISC-V GCC 15.2.0
+        if: matrix.target != 'coremark-profile'
         working-directory: ${{ runner.temp }}
         run: |
           archive=xpack-riscv-none-elf-gcc-15.2.0-1-linux-x64.tar.gz

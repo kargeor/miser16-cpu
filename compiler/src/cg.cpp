@@ -203,11 +203,25 @@ struct CG {
       if (v == an) continue;
       if (i.op == O_RES) { int x = val(c, v); if (i.a[0] != tailn) { p.n[nodeof[i.a[0]]].res2 = x; } continue; }
       SNode n; n.op = i.op; for (int a : i.a) n.a.push_back(val(c, a));
-      if (i.op == O_ADDC || i.op == O_SUBC) { n.carry = nodeof.at(i.a[2]); n.a.pop_back(); }
+      if (i.op == O_ADDC || i.op == O_SUBC) {
+        n.carry = nodeof.at(i.a[2]);
+        n.a.pop_back();
+        // x -c y computes x + ~y + carry. Complement a constant and
+        // swap the operation when this shortens the literal. Both the
+        // result and outgoing carry are identical, including wraparound.
+        const SVal &rhs = p.v[n.a[1]];
+        if (rhs.konst && !rhs.sym && litwords(~rhs.cval) < rhs.words) {
+          n.op = i.op == O_ADDC ? O_SUBC : O_ADDC;
+          n.a[1] = kval(c, O_CONST, ~rhs.cval, nullptr);
+        }
+      }
       if (i.op != O_STORE) n.res = val(c, v);
       if (i.op == O_CALL || i.op == O_ICALL) { n.sym = i.sym; n.nres = i.imm; if (!i.imm) n.res = -1; if (i.op == O_ICALL) n.sym = ICALLEE; }
       n.vol = i.vol;
-      n.comm = i.op == O_ADD || i.op == O_ADDC || i.op == O_AND || i.op == O_OR || i.op == O_XOR || i.op == O_MULLO || i.op == O_MULHI || (i.op == O_CALL && i.sym->lib && i.a.size() == 2 && (i.sym->name == "__mul" || i.sym->name == "__umul32" || i.sym->name == "__smul32"));
+      n.comm = n.op == O_ADD || n.op == O_ADDC || n.op == O_AND || n.op == O_OR ||
+               n.op == O_XOR || n.op == O_MULLO || n.op == O_MULHI ||
+               (n.op == O_CALL && i.sym->lib && i.a.size() == 2 &&
+                (i.sym->name == "__mul" || i.sym->name == "__umul32" || i.sym->name == "__smul32"));
       if (i.op == O_LOAD) { const SVal &a = p.v[n.a[0]]; n.ramload = !i.vol && !(a.konst && !a.sym && a.cval >= 0x8000); }
       int id = (int)p.n.size(); nodeof[v] = id;
       bool eff = i.op == O_LOAD || i.op == O_STORE || ((i.op == O_CALL && !i.pure) || i.op == O_ICALL);
@@ -718,7 +732,11 @@ static void verify(Func &f, CFunc &c) {
     int b = st.back(); st.pop_back(); int d = in[b].first, r = in[b].second; bool ended = false;
     const CBlock &cb = c.b[at[b]];
     for (auto &m : cb.code) {
-      if (m.k == MI_LIT) d++;
+      if (m.k == MI_LIT) {
+        ++d;
+        // A three-word literal pushes two parts before adding them.
+        if (!m.sym && litwords(m.val) == 3) c.maxd = std::max(c.maxd, d + 1);
+      }
       else if (m.k == MI_CALL) { const Ins *ci = nullptr; (void)ci; int na, nr; if (m.sym == ICALLEE) { na = m.enc >> 8; nr = m.enc & 255; } else { na = m.enc >> 8; nr = m.enc & 255; } c.calls.emplace_back(m.sym, d - na, r); d += nr - na; }
       else if (m.k == MI_JSYM) { c.calls.emplace_back(m.sym, d - (m.enc >> 8), r - 1); ended = true; }
       else if (m.k == MI_ALU) {

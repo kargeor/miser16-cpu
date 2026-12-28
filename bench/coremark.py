@@ -1,5 +1,6 @@
 """Build pinned CoreMark inputs and run both seed sets on six RTL configurations."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -29,6 +30,7 @@ INPUTS = {
 TARGETS = {"rv32i": ("SERV", "QERV"), "rv32ic": ("SERV_C", "QERV_C"),
            "miser": ("Miser",), "mul": ("MiserMul",)}
 PROFILES = ("standard", "size")
+GUIDED_LIMIT = 5998  # Last whole instruction below 6,000 code bytes.
 # Expected 2K seed, list, matrix and state checksums, then the final
 # accumulator for four or eight iterations, verified on both ISAs.
 CHECKS = {
@@ -111,16 +113,28 @@ def firmware(job, inputs, prefix):
         flags = ["-Os" if profile == "size" else "-O3"]
     else:
         flags = ["-O1"]
-        if profile == "size":
+        if profile != "standard":
             flags.append("--compact")
         if target == "mul":
             flags.append("--mul")
+    options = flags.copy()
+    if profile in ("train", "guided"):
+        # Keep the final flags string in both passes. Even the length of
+        # this string can change the addresses of objects in data RAM.
+        counts = OUT / "train" / target / "validation.prof"
+        flags += ["--profile", counts.name, "--max-bytes", str(GUIDED_LIMIT)]
+        if profile == "train":
+            options += ["--write-profile", counts]
+        else:
+            options += ["--profile", counts, "--max-bytes", str(GUIDED_LIMIT)]
     common = [f"-DITERATIONS={iterations}", f"-D{mode.upper()}_RUN=1",
               '-DCOMPILER_FLAGS="' + " ".join(flags) + '"', *inputs]
     if target.startswith("rv"):
         size = rv_image(folder, target, flags, common, prefix)
     else:
-        size = miser_image(folder, flags, common)
+        size = miser_image(folder, options, common)
+        if profile == "guided" and size > GUIDED_LIMIT:
+            sys.exit(f"Code budget exceeded in {folder}")
     return dict(iterations=iterations, code_bytes=size, flags=" ".join(flags))
 
 
@@ -162,26 +176,44 @@ def simulate(job, images, simulators):
     return {**image, **result}
 
 
-def measure():
+def measure(guided=False):
     os.chdir(bench.ROOT)
     os.environ["LC_ALL"] = "C"
     OUT.mkdir(parents=True, exist_ok=True)
     for filename in ("summary.md", "results.json"):
         (OUT / filename).unlink(missing_ok=True)
     inputs = sources()
-    serv = bench.fetch_serv()
-    default = "riscv-none-elf-" if shutil.which("riscv-none-elf-gcc") else "riscv64-unknown-elf-"
-    prefix = os.environ.get("RVCC", default)
     bench.run(["make", "-C", "compiler", "miser16cc"], OUT / "compiler.log")
-    report = dict(revision=bench.run(["git", "rev-parse", "HEAD"]), coremark=REVISION, serv=serv,
+    report = dict(revision=bench.run(["git", "rev-parse", "HEAD"]), coremark=REVISION,
                   compiler=bench.run(["compiler/miser16cc", "--version"]),
-                  gcc=bench.run([prefix + "gcc", "--version"]).splitlines()[0],
                   simulator=bench.run(["verilator", "--version"]), profiles={})
-    builds = [(p, t, m) for p in PROFILES for t in TARGETS for m in CHECKS]
+    if guided:
+        prefix = None
+        targets = ("miser", "mul")
+        profiles = (*PROFILES, "guided")
+        report.update(training="validation", max_bytes=GUIDED_LIMIT)
+    else:
+        default = "riscv-none-elf-" if shutil.which("riscv-none-elf-gcc") else "riscv64-unknown-elf-"
+        prefix = os.environ.get("RVCC", default)
+        report.update(serv=bench.fetch_serv(), gcc=bench.run([prefix + "gcc", "--version"]).splitlines()[0])
+        targets, profiles = TARGETS, PROFILES
+    cpus = [cpu for target in targets for cpu in TARGETS[target]]
+    builds = [(p, t, m) for p in profiles for t in targets for m in CHECKS]
     runs = [(p, t, cpu, m) for p, t, m in builds for cpu in TARGETS[t]]
     with ThreadPoolExecutor(min(bench.hdl.JOBS, 4)) as pool:
-        simulators = dict(zip(bench.CORES, pool.map(simulator, bench.CORES)))
+        simulators = dict(zip(cpus, pool.map(simulator, cpus)))
+        if guided:
+            # Finish training before compiling either measured seed set.
+            for target in targets:
+                job = ("train", target, "validation")
+                image = firmware(job, inputs, prefix)
+                simulate(("train", target, TARGETS[target][0], "validation"), {job: image}, simulators)
         images = dict(zip(builds, pool.map(lambda job: firmware(job, inputs, prefix), builds)))
+        if guided:
+            for target in targets:
+                code = OUT / "guided" / target
+                if (code / "performance/program.hex").read_bytes() != (code / "validation/program.hex").read_bytes():
+                    sys.exit(f"Seed sets produced different profiled code for {target}")
         results = pool.map(lambda job: simulate(job, images, simulators), runs)
         for (profile, target, cpu, mode), result in zip(runs, results):
             by_cpu = report["profiles"].setdefault(profile, {})
@@ -191,9 +223,32 @@ def measure():
             perf = row["performance"]
             rate = perf["iterations"] * 1_000_000 / perf["ticks"]
             row.update(per_mhz=rate, at_25_mhz=rate * 25)
-        for row in rows.values():
-            row["vs_serv"] = row["per_mhz"] / rows["SERV"]["per_mhz"]
+        if not guided:
+            for row in rows.values():
+                row["vs_serv"] = row["per_mhz"] / rows["SERV"]["per_mhz"]
     return report
+
+
+def profile_summary(report):
+    lines = [
+        "## CoreMark® with profile-guided inlining", "",
+        f"Base commit `{report['revision']}` · CoreMark `{report['coremark']}`", "",
+        f"{report['compiler']} · {report['simulator']}", "",
+        f"The guided builds use validation counts and a {report['max_bytes']:,}-byte code limit. "
+        "Both seed sets passed in the model and RTL with identical instruction images. "
+        "Throughput uses only the performance input.", "",
+        "| CPU | Build | Code bytes | Iterations | Performance ticks | Validation ticks | CoreMark/MHz | vs compact |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for cpu, base in report["profiles"]["size"].items():
+        for key, name in (("standard", "Standard"), ("size", "Compact"), ("guided", "Guided")):
+            row = report["profiles"][key][cpu]
+            perf = row["performance"]
+            gain = row["per_mhz"] / base["per_mhz"] - 1
+            lines.append(f"| {bench.label(cpu)} | {name} | {perf['code_bytes']:,} | {perf['iterations']} "
+                         f"| {perf['ticks']:,} | {row['validation']['ticks']:,} | {row['per_mhz']:.6f} | {gain:+.1%} |")
+    lines += ["", "Unofficial RTL simulation. CoreMark is a registered trademark of EEMBC."]
+    return "\n".join(lines) + "\n"
 
 
 def summary(report):
@@ -221,8 +276,13 @@ def summary(report):
 
 
 if __name__ == "__main__":
-    results = measure()
-    markdown = summary(results)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile-guided", action="store_true", help="Run the separate Miser inlining experiment")
+    guided = parser.parse_args().profile_guided
+    if guided:
+        OUT = Path("build/cm-profile")
+    results = measure(guided)
+    markdown = profile_summary(results) if guided else summary(results)
     (OUT / "results.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
     (OUT / "summary.md").write_text(markdown)
     print(markdown)

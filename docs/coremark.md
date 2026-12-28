@@ -87,7 +87,25 @@ Code size is twice the number of Miser instruction words or the byte
 length of RV32 `.text`, including linked startup and helpers. It excludes
 image padding, read-only data, writable data and stacks. Each profile
 uses identical flags for both seed sets apart from the seed selection.
-There is no profile training.
+The six-CPU comparison runs without profile training.
+
+## Profile-guided inlining experiment
+
+Run `make coremark-profile` to compare standard, compact and profile-guided
+builds on Miser and Miser + MUL. This separate experiment needs the Miser
+compiler, CoreMark sources and Verilator. It writes
+`build/cm-profile/summary.md` and `build/cm-profile/results.json` without
+changing the regular comparison reports. The [Benchmarks workflow](../.github/workflows/benchmarks.yml)
+runs two training simulations and twelve measured RTL simulations in a
+separate job. The **coremark-profile-results** artifact keeps just those
+two reports for seven days. Training profiles stay in the build directory.
+
+For each CPU the compiler trains on the 2K validation input. The second
+pass uses those counts with [profile-guided inlining](../compiler/docs/user-guide.md#profile-guided-inlining-with-a-code-limit)
+and a **5,998-byte** code limit. The runner checks that both seed sets use
+the same guided instructions. It compares the simulator and RTL output,
+elapsed clocks and checksums on both inputs. Only the separate 2K
+performance input contributes to the reported CoreMark/MHz.
 
 ## Checks and scoring
 
@@ -113,8 +131,9 @@ performance seeds as `iterations × 1,000,000 / timed cycles`. The firmware's
 integer iterations-per-second display truncates sub-unit values. The host
 uses raw ticks and keeps full precision until display. The projected
 25 MHz score multiplies the rate by 25 assuming unchanged cycle counts.
-It is independent of the host simulation speed. SERV in each profile
-is the reference for relative throughput.
+It is independent of the host simulation speed. The six-CPU tables use
+SERV as the reference within each build profile. The inlining experiment
+compares each Miser variant with its own compact build.
 
 CoreMark is a registered trademark of EEMBC. See the upstream
 [run and reporting rules](https://github.com/eembc/coremark/blob/96a71e474305e2ba177bcc5427a46f5429582bc8/README.md#run-rules)

@@ -12,8 +12,9 @@ The [Benchmarks workflow](../.github/workflows/benchmarks.yml) runs on
 pushes to `main`, pull requests and manual dispatch. Select a run on
 [GitHub Actions](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
 to see the SERV-relative tables. Download **cpu-benchmarks** for FPGA
-resources, per-seed clocks and small C workloads, or **coremark-results**
-for the [larger RTL benchmark](#why-the-larger-benchmark-is-separate).
+resources, per-seed clocks and small C workloads. **coremark-results**
+contains the [six-CPU comparison](#why-the-larger-benchmark-is-separate)
+and **coremark-profile-results** covers [profile-guided inlining on Miser](coremark.md#profile-guided-inlining-experiment).
 Each artifact contains only `summary.md` and `results.json` and expires
 after seven days.
 
@@ -34,11 +35,11 @@ and system netlists with the same Yosys settings as the [local comparison](artix
 Only the local flow measures routed LUT positions and slices for Artix-7.
 
 The [11 regression checks](../bench/ci.py) cover the default Miser.
-The five hardware limits and three cycle limits use results from commit
-`1626380`. The hardware checks count core and system LUTs on both targets
-and packed sites on MachXO2 with the `area` mapping. Three more checks
-limit the unpadded `-O2` binaries to 102 bytes for CRC-16, 192 for CRC-32
-and 148 for the sum. SERV is the reference for every percentage.
+The five hardware limits use results from commit `1626380` for core and
+system LUTs on both targets and packed sites on MachXO2 with the `area`
+mapping. The other six checks limit both timed cycles and unpadded
+`-O2` code bytes to the [Miser results below](#work-done-at-a-common-clock).
+SERV is the reference for every percentage in the six-CPU comparison.
 The checks use absolute counts so a change to SERV cannot mask a regression.
 
 ## Reproduce the comparison
@@ -269,8 +270,8 @@ all three instruction images unchanged.
 | Workload | Checked output | Miser 16 CPU | Miser + MUL | SERV | SERV + C | QERV | QERV + C |
 |---|---|---:|---:|---:|---:|---:|---:|
 | CRC-16/MODBUS | `DE6C` | 102 / 29,559 | 102 / 29,559 | 148 / 1,244,994 | 108 / 1,263,436 | 148 / 370,282 | 108 / 388,724 |
-| CRC-32/ISO-HDLC | `29058C73` | 192 / 90,850 | 192 / 90,850 | 148 / 933,816 | 116 / 955,844 | 148 / 280,204 | 116 / 302,232 |
-| Sum 128 × 32-bit words | `250B5340` | 148 / 3,335 | 148 / 3,335 | 128 / 40,560 | 102 / 41,074 | 128 / 12,660 | 102 / 13,174 |
+| CRC-32/ISO-HDLC | `29058C73` | 150 / 61,457 | 150 / 61,457 | 148 / 933,816 | 116 / 955,844 | 148 / 280,204 | 116 / 302,232 |
+| Sum 128 × 32-bit words | `250B5340` | 124 / 2,947 | 124 / 2,947 | 128 / 40,560 | 102 / 41,074 | 128 / 12,660 | 102 / 13,174 |
 
 Both CRC loops read the low octets of 256 volatile 16-bit samples with values
 0 through 255 and process eight bits per sample. The sum wraps modulo 2³².
@@ -279,15 +280,19 @@ counts rising edges from an accepted `0x55AA` output to the final result write.
 This excludes reset, loading and input generation. It includes writing one
 16-bit result word for CRC-16 and two for each 32-bit result.
 
-The sum generates its input with a 32-bit addition. Building the upper
-half of the increment takes three instructions, ending in an add that
-overwrites carry. The [scheduler](../compiler/src/sched.cpp) now prepares
-that constant before adding the low halves. Compared with `00c01f8`,
-this cuts temporary RAM from 12 words to one and moves the start marker
-from cycle 12,299 to 3,211. The timed sum still takes 3,335 cycles.
+Compared with `d9ccbf7`, CRC-32 drops from 90,850 to 61,457 cycles.
+The compiler now shifts a 32-bit value right by one bit inline, passing
+the bottom bit of the high word into the top bit of the low word.
+The sum loop advances the address by two words per element and drops
+from 3,335 to 2,947 cycles. Neither program needs local spill slots.
+
+The sum also generates its input faster. The [code generator](../compiler/src/cg.cpp)
+uses the shorter, complemented high constant with subtract-with-carry.
+This preserves the carry from the low half and moves the start marker
+from cycle 3,211 to 2,698. That saving is outside the timed loop.
 
 At 25 MHz, divide the cycle counts by 25 to get microseconds. CRC-32 takes
-3.634 ms on Miser, 37.353 ms on SERV and 11.208 ms on QERV. Enabling
+2.458 ms on Miser, 37.353 ms on SERV and 11.208 ms on QERV. Enabling
 compression cuts the RISC-V image from 148 to 116 bytes and costs another
 22,028 cycles on either width. The two CRC loops emphasize shifts and XOR.
 These ratios depend on the compiler, data width and loop.

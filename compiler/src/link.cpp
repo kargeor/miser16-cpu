@@ -106,6 +106,35 @@ struct Linker {
   // resolve symbol calls and jumps to labels
   void bind() { for (auto &i : prog) if (i.label < 0) { if ((i.mi.k == MI_CALL || i.mi.k == MI_JSYM) && i.mi.sym) { i.mi.val = lab(i.mi.sym == ICALLEE ? libsym("__icall") : i.mi.sym); i.mi.k = i.mi.k == MI_CALL ? MI_CALL : MI_JMP; i.mi.sym = nullptr; i.mi.enc = 0; } } }
 
+  // Keep a wide literal atomic while scheduling around carry chains.
+  // Once scheduled, expose its last ALU word so it can also return, or
+  // be shared with the tail of another sequence. Addresses stay symbolic.
+  void expandLiterals() {
+    vector<Item> out;
+    out.reserve(prog.size());
+    for (Item item : prog) {
+      MI &m = item.mi;
+      if (item.label < 0 && item.tab < 0 && m.k == MI_LIT && !m.sym) {
+        int value = m.val & 0xffff;
+        int words = litwords(value);
+        if (words == 2) {
+          m.val = (value << 1) & 0xffff;
+          out.push_back(item);
+          m = MI{MI_ALU, 0x5000};  // logical right shift
+        } else if (words == 3) {
+          int base = value < 0x8000 ? 0x3fff : 0xc000;
+          m.val = base;
+          out.push_back(item);
+          m.val = (value - base) & 0xffff;
+          out.push_back(item);
+          m = MI{MI_ALU, 0x4860};  // add
+        }
+      }
+      out.push_back(item);
+    }
+    prog.swap(out);
+  }
+
   bool jumps() {
     bool any = false; map<int, size_t> at; for (size_t i = 0; i < prog.size(); i++) if (prog[i].label >= 0) at[prog[i].label] = i;
     auto first = [&](int l) { size_t i = at[l]; while (i < prog.size() && prog[i].label >= 0) i++; return i; };
@@ -173,6 +202,13 @@ struct Linker {
   }
   int last = 0;
 
+  // Save the exact sequence before folding a return or changing a final
+  // call to a jump. This lets a profiled build undo sharing at one site
+  // without trying to recognize subroutines in hand-written assembly.
+  struct SharedBody { vector<Item> items; int overhead; };
+  map<int, SharedBody> shared;
+  bool record_bodies = false;
+
   // repeated straight-line sequences become subroutines
   // fit < 0: whatever saves words. Otherwise the code has to shrink by fit words at the least cost in cycles.
   bool outline(int fit = -1) {
@@ -182,7 +218,7 @@ struct Linker {
       if (i.label >= 0 || i.pin || i.tab >= 0 || (i.mi.k != MI_ALU && i.mi.k != MI_LIT && i.mi.k != MI_CALL && !(i.mi.k == MI_JMP)) || (fit < 0 && (i.hot || (i.depth > 0 && O.maxsw == 0)))) { id[k] = uniq++; continue; }
       auto it = ids.find(i.mi); if (it == ids.end()) it = ids.emplace(i.mi, (int)ids.size()).first; id[k] = it->second;
     }
-    int n = (int)prog.size(); int bestlen = 0; double bestscore = 0, bestcost = 0; vector<int> bestpos;
+    int n = (int)prog.size(); int bestlen = 0, overhead = 0; double bestscore = 0, bestcost = 0; vector<int> bestpos;
     vector<int> cur; for (int k = 0; k + 2 <= n; k++) if (id[k] < (1 << 20) && id[k + 1] < (1 << 20) && !ends(prog[k].mi)) cur.push_back(k);
     for (int len = 2; len <= 24 && !cur.empty(); len++) {
       std::unordered_map<string, vector<int>> occ;
@@ -221,6 +257,7 @@ struct Linker {
           bestscore = bs;
           bestcost = tiecost;
           bestlen = len;
+          overhead = 1 + extra;
           bestpos = bu;
         }
       }
@@ -231,6 +268,7 @@ struct Linker {
     int l = nl++; int lv = 0; for (auto &b : body) if (b.label < 0 && (b.mi.k == MI_CALL || b.mi.k == MI_JMP) && level.count(b.mi.val)) lv = std::max(lv, level[b.mi.val]); level[l] = lv + 1; keepout = std::max(keepout, lv + 1);
     for (size_t q = bestpos.size(); q-- > 0;) { Item c; c.mi = MI{MI_CALL}; c.mi.val = l; c.depth = prog[bestpos[q]].depth; c.hot = prog[bestpos[q]].hot; c.w = prog[bestpos[q]].w; prog.erase(prog.begin() + bestpos[q], prog.begin() + bestpos[q] + bestlen); prog.insert(prog.begin() + bestpos[q], c); }
     Item li; li.label = l; li.fn = M.get("(shared)"); prog.push_back(li);
+    if (record_bodies) shared.emplace(l, SharedBody{body, overhead});
     MI &lm = body.back().mi;
     if (lm.k == MI_CALL) lm.k = MI_JMP;
     else if (alu(lm) && !(lm.enc & 0x1f) && !(bestlen >= 2 && (haz_store(body[bestlen - 2].mi) || haz_issue(body[bestlen - 2].mi)))) lm.enc |= 0x80;
@@ -254,6 +292,62 @@ struct Linker {
     }
     return any;
   }
+  // Make a jump cheaper by sharing a suffix with the fallthrough path,
+  // or by placing a detached target directly after its predecessor.
+  bool compactJumps() {
+    map<int, size_t> at;
+    size_t start = 0;
+    for (size_t k = 0; k < prog.size(); ++k) {
+      if (prog[k].label < 0) start = k + 1;
+      else at[prog[k].label] = start;
+    }
+    for (size_t j = 0; j < prog.size(); ++j) {
+      const Item &from = prog[j];
+      if (from.label >= 0 || from.pin || from.mi.k != MI_JMP) continue;
+      size_t prev = j;
+      bool taken = false;
+      while (prev && prog[prev - 1].label >= 0) taken |= keep.count(prog[--prev].label);
+      if (taken) continue;
+      size_t a = at.at(from.mi.val);
+      if (!a || a == j || a == j + 1) continue;
+      if (ends(prog[a - 1].mi)) {
+        // Blocks already reached by fallthrough cannot move. Never split
+        // a table, move the reset entry, or fall into a pending RAM access.
+        if (prev && (haz_issue(prog[prev - 1].mi) || haz_store(prog[prev - 1].mi))) continue;
+        size_t b = a;
+        while (b < prog.size() && !prog[b].pin && prog[b].tab < 0) {
+          ++b;
+          if (prog[b - 1].label < 0 && ends(prog[b - 1].mi)) break;
+        }
+        if (a == b || prog[b - 1].label >= 0 || !ends(prog[b - 1].mi) || (a <= j && j < b)) continue;
+        prog.erase(prog.begin() + j);
+        if (b <= j) std::rotate(prog.begin() + a, prog.begin() + b, prog.begin() + j);
+        else std::rotate(prog.begin() + j, prog.begin() + a - 1, prog.begin() + b - 1);
+        return true;
+      }
+
+      // Match instructions immediately before the jump and before the
+      // destination. Move the jump back across one identical instruction.
+      if (!j || a == j + 2 || prog[j - 1].label >= 0) continue;
+      auto plain = [](const Item &x) {
+        return x.label < 0 && !x.pin && x.tab < 0 && !ends(x.mi) && !haz_issue(x.mi);
+      };
+      if (!plain(prog[j - 1]) || !plain(prog[a - 1]) || !(prog[j - 1].mi == prog[a - 1].mi)) continue;
+      // Removing a function's first word can merge two distinct addresses
+      // when the new jump disappears on the next cleanup pass.
+      prev = j - 1;
+      while (prev && prog[prev - 1].label >= 0) taken |= keep.count(prog[--prev].label);
+      if (taken) continue;
+      if (reads_q(prog[j - 1].mi) && ((j > 1 && fallhaz(j - 2)) || (a > 1 && fallhaz(a - 2)))) continue;
+      Item li;
+      li.label = nl++;
+      prog[j].mi.val = li.label;
+      prog.erase(prog.begin() + j - 1);
+      prog.insert(prog.begin() + (a < j ? a - 1 : a - 2), li);
+      return true;
+    }
+    return false;
+  }
   void fixhazards() {
     for (size_t k = 1; k < prog.size(); k++) {
       if (prog[k].label >= 0) continue; size_t p = k; bool lab = false;
@@ -262,13 +356,71 @@ struct Linker {
       if (hazard(prog[p - 1].mi, prog[k].mi)) { Item x; x.mi = MI{MI_ALU, 0x4000}; x.depth = prog[k].depth; prog.insert(prog.begin() + p, x); k++; }
     }
   }
+
+  // At this point all literals occupy one word and the original addresses
+  // match the simulated image. Keep the labels symbolic until after copying.
+  void inlineHotCalls(const vector<long> &hits, int max_words) {
+    if (progwords(prog) != (int)hits.size()) fatal("compact image changed during relinking");
+    int space = max_words - (int)hits.size();
+    if (space <= 0) return;
+    set<int> labels;
+    for (const Item &i : prog) if (i.label >= 0) labels.insert(i.label);
+    struct Site { size_t index; int words; double benefit; };
+    vector<Site> sites;
+    size_t pc = 0;
+    for (size_t k = 0; k < prog.size(); ++k) {
+      const Item &site = prog[k];
+      if (site.label >= 0) continue;
+      long count = hits.at(pc++);
+      if (!count || site.pin || site.mi.k != MI_CALL) continue;
+      auto found = shared.find(site.mi.val);
+      if (found == shared.end()) continue;
+      const auto &body = found->second.items;
+      // Jump threading can retire a label after its body was recorded.
+      // Keep the short call if a copy would need internal hazard padding.
+      bool safe = true;
+      for (size_t j = 0; j < body.size(); ++j) {
+        const MI &m = body[j].mi;
+        if (m.k == MI_CALL && !labels.count(m.val)) safe = false;
+        if (j && hazard(body[j - 1].mi, m)) safe = false;
+      }
+      if (!safe) continue;
+      // outline() excludes an incoming Q read and an outstanding load.
+      // A trailing store may need a spacer before the next R access.
+      size_t next = k + 1;
+      while (next < prog.size() && prog[next].label >= 0) ++next;
+      int pad = next < prog.size() && hazard(body.back().mi, prog[next].mi);
+      int words = (int)body.size() - 1 + pad;
+      sites.push_back({k, words, double(count) * (found->second.overhead - pad) / words});
+    }
+    // Spend the remaining words in order of estimated cycles saved per
+    // word. Stable ordering keeps equal-frequency builds reproducible.
+    std::stable_sort(sites.begin(), sites.end(), [](const Site &a, const Site &b) {
+      return a.benefit > b.benefit;
+    });
+    vector<bool> expand(prog.size());
+    for (const Site &site : sites) if (site.words <= space) {
+      expand[site.index] = true;
+      space -= site.words;
+    }
+    vector<Item> out;
+    for (size_t k = 0; k < prog.size(); ++k) {
+      if (expand[k]) {
+        const auto &body = shared.at(prog[k].mi.val).items;
+        out.insert(out.end(), body.begin(), body.end());
+      } else out.push_back(prog[k]);
+    }
+    prog.swap(out);
+    fixhazards();
+  }
 };
 
 // ---- stack depth ----
 struct Depth { Sym *nd = nullptr, *nr = nullptr; int d = 0, r = 0; bool done = false, busy = false, rec = false; };
 
-void link(vector<CFunc> &funcs, Output &out) {
+void link(vector<CFunc> &funcs, Output &out, const vector<long> &hits, int max_words) {
   Linker L; Sym *mainsym = M.byname["main"]; if (!mainsym || !mainsym->fn) fatal("there is no function main");
+  L.record_bodies = !hits.empty();
   map<Sym *, CFunc *> cf; for (auto &c : funcs) cf[c.f->sym] = &c;
   // main first (address 0), then everything it reaches
   vector<Sym *> order; set<Sym *> seen; std::function<void(Sym *)> visit;
@@ -350,6 +502,7 @@ void link(vector<CFunc> &funcs, Output &out) {
   for (Sym *s : seen) if (s->is_func && s->io) L.keep.insert(L.lab(s));
   for (auto &i : L.prog) if (i.label < 0 && i.mi.k == MI_LIT && i.mi.sym && i.mi.sym->is_func) L.keep.insert(L.lab(i.mi.sym));
   L.bind();
+  L.expandLiterals();
   // Different local variables can occupy the same RAM word in disjoint
   // call frames. Compare their actual literals when sharing compact code.
   // Function addresses and jump tables still depend on instruction layout.
@@ -368,7 +521,14 @@ void link(vector<CFunc> &funcs, Output &out) {
     while (guard++ < 1000) { bool c = L.tailmerge(); if (!c && O.outline && (O.opt < 2 || O.maxsw)) c = L.outline(); if (!c) break; int k = 0; while (L.jumps() && k++ < 1000) {} L.foldret(); }
   }
   if (O.outline) for (int guard = 0; guard < 2000; guard++) { int over = L.words() - (1 << O.pw) + 2; if (over <= 0 || !L.outline(over)) break; if (guard % 16 == 0) { int k = 0; while (L.jumps() && k++ < 1000) {} } }
+  if (O.maxsw && O.opt) {
+    while (L.compactJumps()) {
+      for (int k = 0; k < 10 && L.jumps(); ++k) {}
+      L.foldret();
+    }
+  }
   L.foldret(); L.fixhazards();
+  if (!hits.empty()) L.inlineHotCalls(hits, max_words);
   md.r += L.keepout;
   // ---- addresses ----
   map<int, int> addr; int pc = 0; for (auto &i : L.prog) if (i.label >= 0) { addr[i.label] = pc; if (i.fn) i.fn->addr = pc; } else pc += wsize(i.mi);
@@ -385,8 +545,8 @@ void link(vector<CFunc> &funcs, Output &out) {
     case MI_ALU: out.code.push_back(m.enc); break;
     case MI_LIT: {
       int v = m.val; if (m.sym) v = (m.sym->is_func ? addr.at(L.lab(m.sym)) : m.sym->addr) + m.val; if (i.tab >= 0) v = addr.at(i.tab); v &= 0xffff;
-      if (m.sym || i.tab >= 0) { if (litwords(v) != 1) fatal("address %d does not fit one literal", v); one(v); break; }
-      int w = litwords(v); if (w == 1) one(v); else if (w == 2) { one(v << 1 | 0x8000); out.code.push_back(0x5000); } else { int x = v < 0x8000 ? 0x3fff : 0xc000; one(x); one(v - x); out.code.push_back(0x4860); }
+      if (litwords(v) != 1) fatal("address %d does not fit one literal", v);
+      one(v);
       break;
     }
     case MI_JMP: out.code.push_back((u16)addr.at(m.val)); break;

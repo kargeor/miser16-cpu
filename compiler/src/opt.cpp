@@ -250,6 +250,14 @@ struct Opt {
     }
     case O_RES: {
       const Ins &c = f.v[a]; if (c.op != O_CALL || !c.pure) break; uint32_t r;
+      // Multiplication by zero or one. After the high result is
+      // replaced, the low half simplifies as an ordinary word product.
+      if (c.sym->name == "__mul32") for (int side : {0, 2}) {
+        int lo = c.a[side], hi = c.a[side + 1];
+        if (!isk(lo) || !isk(hi) || kv(hi)) continue;
+        if (kv(lo) == 0) return K(0);
+        if (kv(lo) == 1) return c.a[3 - side];
+      }
       if (c.sym->name == "__umul32" && (long)bits(c.a[0]) * bits(c.a[1]) < 0x10000) return K(0);
       if (fold32(c, r)) return K(r >> 16);
       break;
@@ -262,6 +270,14 @@ struct Opt {
         if (i.a.size() == 2 && y) { if (n == "__udiv") return K(x / y); if (n == "__umod") return K(x % y); if (n == "__sdiv") return K(sx16(x) / sx16(y)); if (n == "__smod") return K(sx16(x) % sx16(y)); }
       }
       if (n == "__sext" && !(bits(a) & 0x8000)) return K(0);
+      // A left shift never transfers bits from high to low. When the
+      // high result is dead, one word suffices for a fixed shift.
+      if (n == "__shl32" && !hiused(v) && isk(i.a[2])) {
+        int shift = i.a[2];
+        if (kv(shift) >= 16) return K(0);
+        i.imm = 0; i.sym = nullptr; i.pure = false;
+        return two(O_SHL, a, shift);
+      }
       if (n == "__mul32") {
         auto sg = [&](int lo, int hi) { if (isk(lo) && isk(hi)) return kv(hi) == (kv(lo) & 0x8000 ? 0xffff : 0); const Ins &h = f.v[hi]; return h.op == O_CALL && h.pure && h.sym->name == "__sext" && h.a[0] == lo; };
         auto z = [&](int hi) { return isk(hi) && kv(hi) == 0; };
@@ -447,7 +463,41 @@ struct Opt {
     vector<char> live(f.v.size(), 0); vector<int> wl;
     auto mark = [&](int v) { if (!live[v]) { live[v] = 1; wl.push_back(v); } };
     for (auto &b : f.b) if (!b.dead) { for (int v : b.ins) if (f.v[v].op != O_NOP && !is_pure(f.v[v])) mark(v); if (b.term.c >= 0) mark(b.term.c); for (int x : b.term.vals) mark(x); }
-    while (!wl.empty()) { int v = wl.back(); wl.pop_back(); for (int a : f.v[v].a) mark(a); }
+    // A multiply in a loop can feed its high word back into itself.
+    // Trace the two outputs independently so this cycle alone cannot
+    // keep the high half live. The low product uses just the low inputs.
+    auto wide_product = [](const Ins &i) {
+      return i.op == O_CALL && i.pure && i.sym->name == "__mul32";
+    };
+    vector<char> high(f.v.size());
+    while (!wl.empty()) {
+      int v = wl.back();
+      wl.pop_back();
+      const Ins &i = f.v[v];
+      if (wide_product(i)) {
+        mark(i.a[0]);
+        mark(i.a[2]);
+        continue;
+      }
+      if (i.op == O_RES && wide_product(f.v[i.a[0]])) {
+        const Ins &product = f.v[i.a[0]];
+        high[i.a[0]] = true;
+        mark(product.a[1]);
+        mark(product.a[3]);
+      }
+      for (int a : i.a) mark(a);
+    }
+    for (auto &b : f.b) if (!b.dead) for (int v : b.ins) {
+      Ins &i = f.v[v];
+      if (live[v] && !high[v] && wide_product(i)) {
+        i.op = O_MUL;
+        i.a = {i.a[0], i.a[2]};
+        i.imm = 0;
+        i.sym = nullptr;
+        i.pure = false;
+        changed = true;
+      }
+    }
     for (auto &b : f.b) for (auto *l : {&b.phis, &b.ins}) {
       vector<int> n; for (int v : *l) if (live[v] && f.v[v].op != O_NOP) n.push_back(v); else { f.v[v].op = O_NOP; f.v[v].a.clear(); }
       if (n.size() != l->size()) { *l = n; }

@@ -35,18 +35,20 @@ ul __umul32(u a, u b) {
 }
 long __smul32(int a, int b) { long p = __umul32(a, b); if (a < 0) p -= (ul)(u)b << 16; if (b < 0) p -= (ul)(u)a << 16; return p; }
 ul __mul32(ul a, ul b) {
-  ul p = 0;
-  for (; b; b >>= 1) { if ((u)b & 1) p += a; a += a; }
-  return p;
+  // The high by high product starts at bit 32, so only three terms survive.
+  u al = a, bl = b;
+  u cross = (u)(a >> 16) * bl + (u)(b >> 16) * al;
+  return __umul32(al, bl) + ((ul)cross << 16);
 }
 #endif
 static ul __rem32;
 ul __udiv32(ul n, ul d) {
   ul r = 0; int i = 32;
   do {
-    int top = r >> 31;
-    r += r; if ((long)n < 0) r |= 1; n += n;
-    if (top || r >= d) { r -= d; n |= 1; }
+    // Before the last step at most 31 dividend bits have been consumed.
+    // The partial remainder therefore still fits after shifting left.
+    r += r; r |= n >> 31; n += n;
+    if (r >= d) { r -= d; n |= 1; }
   } while (--i);
   __rem32 = r;
   return n;

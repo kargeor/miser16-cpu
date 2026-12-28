@@ -11,6 +11,7 @@ struct St {
   u64 done[2];
   float h; float hb;
   int cost;
+  float sharing_penalty;
 };
 struct Rec { St s; int parent; MI mi; };
 
@@ -114,7 +115,7 @@ struct Solver {
     }
   }
   float heur(const St &s) const {
-    float h = s.hb; if (s.pend != NOV) h += 0.8f;
+    float h = s.hb + s.sharing_penalty; if (s.pend != NOV) h += 0.8f;
     // junk, and constants already in place
     for (int i = 0; i < s.nd; i++) {
       int v = s.D[i];
@@ -181,6 +182,20 @@ struct Solver {
     if (hasvirt && !virtok(c)) return;
     u64 h = hash(c);
     if (!seen.insert(h).second) return;
+    // A shared subroutine needs the top of the return stack for its
+    // caller. Favor sequences that leave it free in compact builds.
+    if (O.maxsw && O.outline && mi.k == MI_ALU) {
+      const St &prev = pool[parent].s;
+      // A fused A load replaces its parent ALU candidate. Score once.
+      c.sharing_penalty = prev.sharing_penalty;
+      bool reads_return = (mi.enc & 0x1f00) == 0x0200 && prev.pend == NOV;
+      if (c.nr != prev.nr || reads_return) c.sharing_penalty += 0.5f;
+      // Prefer canonical load, readback and store forms. These occur
+      // in many functions, so the linker can often share them.
+      if ((mi.enc & 0x18) == 0x08 && mi.enc != 0x4008) c.sharing_penalty += 0.5f;
+      if ((mi.enc & 0x18) == 0x10 && mi.enc != 0x4170) c.sharing_penalty += 0.5f;
+      if (prev.pend != NOV && mi.enc != 0x4200) c.sharing_penalty += 0.5f;
+    }
     c.h = heur(c);
     if (level) {
       pool.push_back({c, parent, mi});
@@ -468,7 +483,7 @@ struct Solver {
     if ((s.done[0] & all[0]) != all[0] || (s.done[1] & all[1]) != all[1]) return;
     if (p.gA >= 0 && !(s.Ab == p.v[p.gA].base && s.Ao == p.v[p.gA].off)) return;
     int nd = s.nd;
-    double cost = s.cost;
+    double cost = s.cost + s.sharing_penalty;
     if (p.cond >= 0) { if (!nd || s.D[nd - 1] != p.cond) return; nd--; }
     if (p.jna && (s.fl & 1)) cost += 1;           // a nop has to separate the load from jna
     if (p.gk == G_EXACT || p.gk == G_RET || p.gk == G_TAIL) {

@@ -42,6 +42,7 @@ struct Gen {
   int cur = -1;
   set<Obj *> inmem;
   map<Obj *, Sym *> frame;
+  Sym *varargs = nullptr;
   map<Obj *, int> ptrparam;          // struct parameters arrive as an address
   map<pair<Obj *, int>, int> varid;
   vector<map<int, int>> def;         // per block: variable -> value
@@ -282,6 +283,16 @@ struct Gen {
       } else if (k == ND_SHR) {
         if (s >= 16) return {shr(a.hi, s - 16, false), K(0)};
       } else if (s >= 16) return {shr(a.hi, s - 16, true), signword(a.hi)};
+      if (s == 1) {
+        // Move bit 0 of the high word into bit 15 of the low word.
+        // The mask is all ones for an even high word, zero for an odd one.
+        // Using 0x7fff avoids the three-word literal needed for 0x8000.
+        int bit = op(O_AND, a.hi, K(1));
+        int mask = op(O_ADD, bit, K(0xffff));
+        int incoming = op(O_NOT, op(O_OR, mask, K(0x7fff)));
+        int low = op(O_OR, shr(a.lo, 1, false), incoming);
+        return {low, shr(a.hi, 1, k != ND_SHR)};
+      }
       n = K(s);
     }
     return r2(call(k == ND_SHL ? "__shl32" : k == ND_SHR ? "__shr32" : "__sar32", {a.lo, a.hi, n}, 2));
@@ -501,6 +512,15 @@ struct Gen {
     }
     case ND_DIV: case ND_MOD: {
       bool d = n->kind == ND_DIV;
+      if (w && isk(b.lo) && isk(b.hi) && !kval(b.lo) && kval(b.hi) == 1) {
+        // Split at the word boundary. Signed division rounds toward zero,
+        // so a negative dividend with a nonzero low word needs a correction.
+        if (u) return {d ? a.hi : a.lo, K(0)};
+        int adjust = op(O_AND, op(O_LTS, a.hi, K(0)), op(O_NEZ, a.lo));
+        if (!d) return {a.lo, op(O_SUB, K(0), adjust)};
+        int quotient = op(O_ADD, a.hi, adjust);
+        return {quotient, signword(quotient)};
+      }
       if (w) return r2(call(u ? (d ? "__udiv32" : "__umod32") : (d ? "__sdiv32" : "__smod32"), {a.lo, a.hi, b.lo, b.hi}, 2));
       if (isk(b.lo)) {
         int k = kval(b.lo);
@@ -547,8 +567,19 @@ struct Gen {
     int i = 0, vsz = 0; LV vb;
     if (ft->is_variadic) {
       for (size_t k = nfixed; k < objs.size(); k++) vsz += objs[k]->ty->size;
-      Obj *buf = (Obj *)calloc(1, sizeof(Obj)); buf->ty = array_of(ty_int, std::max(1, vsz)); buf->is_local = true;
-      if (vsz) vb.addr = framaddr(buf); else vb.addr = K(0);
+      // All arguments, including nested calls, have been evaluated.
+      // Only one variadic argument area is live per caller activation.
+      if (!vsz) vb.addr = K(0);
+      else {
+        if (!varargs) {
+          varargs = M.fresh(f.name + ".args");
+          varargs->owner = &f;
+          varargs->defined = true;
+          f.frame.push_back(varargs);
+        }
+        varargs->size = std::max(varargs->size, vsz);
+        vb.addr = f.add(cur, O_GADDR, {}, 0, varargs);
+      }
     }
     int vo = 0;
     for (size_t k = 0; k < objs.size(); k++, i++) {

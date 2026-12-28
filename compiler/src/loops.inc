@@ -325,7 +325,25 @@ struct Loops : Opt {
           int i0 = emit(l.pre, O_MUL, {init, k}), s = isk(step) && kv(step) == 1 ? k : emit(l.pre, O_MUL, {step, k});
           int q = f.add(h, O_PHI); int qn = f.add(-1, O_ADD, {q, s}); f.v[qn].blk = f.v[nx].blk; auto &ni = f.b[f.v[nx].blk].ins; ni.insert(std::find(ni.begin(), ni.end(), nx), qn);
           vector<int> a(2); a[kp] = i0; a[kl] = qn; f.v[q].a = a; replace(u, q); f.v[u].op = O_NOP; f.v[u].a.clear();
-          if (test >= 0 && !other && up.size() == 1 && k != p) { int lm = emit(l.pre, O_MUL, {limit, k}); f.v[test].a = {qn, lm}; }
+          if (test >= 0 && !other && up.size() == 1 && isk(k)) {
+            // Odd factors preserve equality modulo 65536. An even
+            // factor can reach the scaled limit early, so keep the
+            // original test unless the trip spans at most one turn.
+            int factor = sx16(kv(k));
+            bool exact = (factor & 1) != 0;
+            if (!exact && factor && sk && isk(init) && isk(limit)) {
+              int stride = sx16(kv(step));
+              int distance = kv(limit) - kv(init);
+              if (stride < 0) distance = -distance;
+              distance &= 0xffff;
+              exact = stride && distance && distance % stride == 0 &&
+                      distance * std::abs(factor) <= 65536;
+            }
+            if (exact) {
+              int end = emit(l.pre, O_MUL, {limit, k});
+              f.v[test].a = {qn, end};
+            }
+          }
           rewrite(); changed = true; return true;
         }
         // sums of the counter and invariant values
@@ -338,8 +356,13 @@ struct Loops : Opt {
         walk(p, {});
         if (!der.empty() && der.size() <= 4) {
           size_t big = 0; bool loads = sk && kv(step) == 1; for (auto &d : der) { big = std::max(big, d.inv.size()); for (int b : l.body) for (int i : f.b[b].ins) for (int a : f.v[i].a) if (a == d.v && !(f.v[i].op == O_LOAD && !f.v[i].vol)) loads = false; }
-          bool dead = !other && !nxother && (un.empty() || (test >= 0 && sk && kv(step) == 1));
-          if (dead || big >= 2 || (loads && O.has_a) || !sk) {
+          // Shifting both sides of the equality test by the same base
+          // preserves it modulo 65536, including strides larger than one.
+          bool dead = !other && !nxother && (un.empty() || (test >= 0 && sk && (kv(step) == 1 || f.opt >= 2)));
+          // Keeping the original counter and several extra pointers can
+          // cost more spill code than recalculating their addresses.
+          bool extra = !O.maxsw || der.size() == 1;
+          if (dead || (extra && (big >= 2 || (loads && O.has_a) || !sk))) {
             int lim0 = -1; int first = -1;
             for (auto &d : der) {
               int i0 = init, lm = limit; if (d.inv.size() > 1) std::sort(d.inv.begin(), d.inv.end()); int sum = d.inv[0]; for (size_t k = 1; k < d.inv.size(); k++) sum = emit(l.pre, O_ADD, {sum, d.inv[k]});
@@ -387,6 +410,9 @@ void loopopt(Func &f) {
 int irsize(const Func &f) { int n = 0; for (auto &b : f.b) if (!b.dead) { for (int v : b.ins) n += f.v[v].op != O_NOP && f.v[v].op != O_PARAM; n += b.term.k == T_BR; } return n; }
 bool inline_call(Func &f, int v, Func &g) {
   if (g.is_asm || g.recursive || &f == &g) return false;
+  // Recursive callers already have a fixed software stack frame. No
+  // space was reserved for a callee's addressable locals at that point.
+  if (f.recursive && !g.frame.empty()) return false;
   Ins call = f.v[v]; int B = call.blk; auto &bi = f.b[B].ins; size_t at = std::find(bi.begin(), bi.end(), v) - bi.begin(); if (at >= bi.size()) return false;
   map<Sym *, Sym *> sm; for (Sym *s : g.frame) { Sym *n = M.fresh(s->name); *n = *s; n->owner = &f; sm[s] = n; f.frame.push_back(n); }
   int base = (int)f.b.size(), cont = base + (int)g.b.size(); f.b.resize(cont + 1); map<int, int> vm;

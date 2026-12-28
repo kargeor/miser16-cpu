@@ -5,7 +5,7 @@ MACHXO2 := fpga/machxo2
 BOARD_TEST := build/test-board
 MAPPING ?= area
 
-.PHONY: help run synth bitstream test-board swapcase compare compare-area compare-ci compare-artix7 coremark format format-check
+.PHONY: help run synth bitstream test-board swapcase compare compare-area compare-ci compare-artix7 coremark coremark-profile format format-check
 
 help:
 	@echo "make run C=file.c        Run C on the Verilog SoC (defaults to Hello from C)"
@@ -19,6 +19,7 @@ help:
 	@echo "make compare-ci          Check MachXO2, Artix-7 synthesis and C cycles with YoWASP"
 	@echo "make compare-artix7      Compare both local Yosys builds on Cmod A7-35T, route in offline Docker"
 	@echo "make coremark            Run both CoreMark seed sets and build profiles in Verilator"
+	@echo "make coremark-profile    Compare Miser builds with and without profile-guided inlining"
 	@echo "make format              Format the CPU and optional memory wrapper"
 	@echo "make format-check        Check formatting without writing files"
 
@@ -36,6 +37,9 @@ compare-ci:
 
 coremark:
 	@$(PYTHON) bench/coremark.py
+
+coremark-profile:
+	@$(PYTHON) bench/coremark.py --profile-guided
 
 compare-artix7:
 	@$(PYTHON) bench/artix7.py

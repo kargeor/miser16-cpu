@@ -16,4 +16,5 @@ __pycache__/
 .DS_Store
 /*.hex
 /*.lst
-/*.profile
+*.profile
+*.prof
