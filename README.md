@@ -420,6 +420,19 @@ its own pin assignments and I/O constraints.
 
 ## Miser vs SERV and QERV
 
+[![Benchmark status](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml/badge.svg?branch=main)](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
+
+[Open a benchmark run](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
+to see the latest comparison or download **cpu-benchmarks** for the Markdown
+and JSON reports. GitHub Actions runs the suite on pushes to `main`, pull
+requests and manual runs. Reports are available for seven days.
+
+Each run checks **120 MachXO2 routes**, synthesizes all three CPUs for
+Artix-7 and runs **nine C simulations**. It fails if Miser exceeds the
+[LUT, packed-site or cycle limits](bench/ci.py) measured at commit `1626380`.
+Use [`make compare-ci`](docs/machxo2.md#automated-benchmarks) to repeat the
+suite locally. Artix-7 placement and routing still use the local Docker setup.
+
 **SERV is the reference (0%) in every row.** Positive percentages mean fewer
 resources, fewer cycles or a higher clock rate. Negative percentages mean the
 opposite. We divide each difference by SERV's value before rounding.

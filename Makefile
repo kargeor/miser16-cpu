@@ -5,7 +5,7 @@ MACHXO2 := fpga/machxo2
 BOARD_TEST := build/test-board
 MAPPING ?= area
 
-.PHONY: help run synth bitstream test-board swapcase compare compare-area compare-artix7 format format-check
+.PHONY: help run synth bitstream test-board swapcase compare compare-area compare-ci compare-artix7 format format-check
 
 help:
 	@echo "make run C=file.c        Run C on the Verilog SoC (defaults to Hello from C)"
@@ -16,6 +16,7 @@ help:
 	@echo "make compare             Compare Miser, SERV and QERV on MachXO2 and time C workloads"
 	@echo "make compare-area        Run the same area and timing builds without a C toolchain"
 	@echo "                         MAPPING=area (default), stock, abc or short"
+	@echo "make compare-ci          Check MachXO2, Artix-7 synthesis and C cycles with YoWASP"
 	@echo "make compare-artix7      Compare both local Yosys builds on Cmod A7-35T, route in offline Docker"
 	@echo "make format              Format the CPU and optional memory wrapper"
 	@echo "make format-check        Check formatting without writing files"
@@ -28,6 +29,9 @@ run:
 
 compare compare-area:
 	@$(PYTHON) bench/machxo2.py --mapping "$(MAPPING)" $(if $(filter compare-area,$@),--area-only)
+
+compare-ci:
+	@$(PYTHON) bench/ci.py
 
 compare-artix7:
 	@$(PYTHON) bench/artix7.py

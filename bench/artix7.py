@@ -45,9 +45,9 @@ def design(width, system):
     return "miser16cpu", ["read_verilog miser16cpu.v"]
 
 
-def synthesize(job):
+def synthesize(job, root=OUT):
     tool, name, system = job
-    out = OUT / tool / name
+    out = root / tool / name
     out.mkdir(parents=True, exist_ok=True)
     label = "system" if system else "core"
     top, commands = design(bench.CORES[name], system)

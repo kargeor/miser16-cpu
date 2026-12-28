@@ -5,6 +5,37 @@ all three for the **LCMXO2-1200HC-6TG100C** and measured three C workloads
 that fit in the same on-chip memories. Four Yosys settings use the same CPU RTL.
 Timing comes from place and route. Cycle counts come from RTL simulation.
 
+## Automated benchmarks
+
+The [Benchmarks workflow](../.github/workflows/benchmarks.yml) runs on
+pushes to `main`, pull requests and manual dispatch. Select a run on
+[GitHub Actions](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
+to see the SERV-relative tables. The **cpu-benchmarks** download contains
+only `summary.md` and `results.json` and expires after seven days. The JSON
+includes all per-seed clocks, compiler versions, code sizes and cycle counts.
+
+After installing the [prerequisites below](#reproduce-the-comparison), run
+`make compare-ci` from the repository root. The runner uses YoWASP for
+both targets. GitHub uses the Linux x64 build of
+[xPack RISC-V GCC 15.2.0](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/tag/v15.2.0-1)
+and checks its SHA-256 against the [package manifest](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/blob/v15.2.0-1.1/package.json).
+For local runs, use the same release for your platform to reproduce the
+RV32I code sizes and counts. Reports go to `build/compare/ci/`.
+
+The suite runs four mappings × three CPUs × ten seeds at 25 MHz.
+All routes must meet timing. Each mapping also checks the loader, RAM
+layout and mapped Miser core. The three C workloads run once on each CPU
+because the RTL is shared across mappings. The Artix-7 step builds core
+and system netlists with the same Yosys settings as the [local comparison](artix7.md).
+Only the local flow measures routed LUT positions and slices for Artix-7.
+
+The [eight limits](../bench/ci.py) use Miser's results at commit `1626380`.
+They cover core and system LUT counts on both targets, MachXO2 packed
+sites and the cycle count of each workload. The MachXO2 limits apply to
+the default `area` mapping. SERV is the reference for every percentage.
+The pass/fail checks use absolute counts so changes to SERV cannot mask
+an increase in Miser's resource use or execution time.
+
 ## Reproduce the comparison
 
 From the repository root on Linux or macOS, install Python 3.9+, Git, GNU Make,

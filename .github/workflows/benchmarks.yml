@@ -1,0 +1,81 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Miser vs SERV and QERV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify external inputs stay outside the repository
+        run: |
+          git check-ignore -q build/serv/rtl/serv_top.v
+          git check-ignore -q compiler/fe/parse.c
+          unexpected=$(git --icase-pathspecs ls-files -- build/ compiler/fe/ compiler/build/ \
+            compiler/miser16cc 'compiler/widcc*.tar.gz' .gitmodules \
+            ':(glob)**/serv/**' ':(glob)**/qerv/**' ':(glob)**/coremark/**' \
+            ':(glob)**/serv_*.v' ':(glob)**/qerv_*.v')
+          if git ls-files --stage | grep '^160000 '; then
+            echo "Keep external checkouts outside the index."
+            exit 1
+          fi
+          if [[ -n "$unexpected" ]]; then
+            printf 'Unexpected tracked dependencies or build products\n%s\n' "$unexpected"
+            exit 1
+          fi
+
+      - name: Install Icarus Verilog and the pinned FPGA tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog python3-venv
+          python3 -m venv "$RUNNER_TEMP/bench"
+          "$RUNNER_TEMP/bench/bin/python" -m pip install --only-binary=:all: -r fpga/machxo2/requirements.txt
+          echo "$RUNNER_TEMP/bench/bin" >> "$GITHUB_PATH"
+
+      - name: Verify and unpack xPack RISC-V GCC 15.2.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=xpack-riscv-none-elf-gcc-15.2.0-1-linux-x64.tar.gz
+          url=https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v15.2.0-1
+          curl --fail --silent --show-error --location --retry 3 "$url/$archive" -o "$archive"
+          echo "aaaa8060c914851a3e5ee1ba82cc3d6f80972f90638a05c6e823a37557a33758  $archive" | sha256sum --check
+          mkdir rv32
+          tar -xzf "$archive" --strip-components=1 -C rv32
+          echo "$RUNNER_TEMP/rv32/bin" >> "$GITHUB_PATH"
+
+      - name: Compare four MachXO2 mappings, Artix-7 synthesis and three C workloads
+        env:
+          JOBS: "3"
+          RVCC: riscv-none-elf-
+        run: make compare-ci
+
+      - name: Show the comparisons and regression checks
+        if: ${{ !cancelled() && hashFiles('build/compare/ci/summary.md') != '' }}
+        run: cat build/compare/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save just the benchmark reports
+        if: ${{ !cancelled() && hashFiles('build/compare/ci/results.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpu-benchmarks
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            build/compare/ci/summary.md
+            build/compare/ci/results.json
