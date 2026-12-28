@@ -20,8 +20,10 @@ test: miser16cc
 build/%.o: fe/%.c fe/widcc.h
 	@mkdir -p build
 	$(CC) -std=c11 -O1 -w -c $< -o $@
-build/%.o: src/%.cpp $(wildcard src/*.hpp src/*.inc) fe/widcc.h
+# Keep the scheduler's rounding independent of host CPU instruction support.
+# It requests single-rounding multiply-adds explicitly where needed.
+build/%.o: src/%.cpp $(wildcard src/*.hpp src/*.inc) fe/widcc.h Makefile
 	@mkdir -p build
-	$(CXX) -std=c++17 -O2 -pthread -w -c $< -o $@
+	$(CXX) -std=c++17 -O2 -ffp-contract=off -pthread -w -c $< -o $@
 clean:
 	rm -rf build miser16cc

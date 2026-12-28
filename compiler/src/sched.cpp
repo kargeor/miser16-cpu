@@ -1,4 +1,5 @@
 #include "sched.hpp"
+#include <cmath>
 
 int litwords(int v) { v &= 0xffff; return (v <= 0x3fff || v >= 0xc000) ? 1 : (v >= 0x6000 && v <= 0x7fff) ? 2 : 3; }
 
@@ -83,6 +84,9 @@ struct Solver {
     St s = s0; s.D[s.nd - 1] = cv; s.pend = NOV; float a = arrange2(s, n);
     if (s0.pend != NOV) { s = s0; s.D[s.nd++] = cv; s.pend = NOV; a = std::min(a, arrange2(s, n)); } return a;
   }
+  // One rounding difference can change which states survive a beam search.
+  // Use explicit single-rounding operations for the heuristic on all hosts,
+  // including hosts where the compiler emits separate multiply and add.
   float arrange2(const St &s, const SNode &n) const {
     int t = s.nd ? s.D[s.nd - 1] : NOV, m = s.nd > 1 ? s.D[s.nd - 2] : NOV;
     switch (n.op) {
@@ -94,7 +98,7 @@ struct Solver {
         bool ok = true; for (int i = 0; i < k && ok; i++) ok = s.D[s.nd - k + i] == n.a[i];
         if (ok) { best = k; break; }
       }
-      float c = 0; for (int i = best; i < na; i++) if (!p.v[n.a[i]].konst) c += 0.6f + 0.4f * std::min(3.f, dist(s, n.a[i]));
+      float c = 0; for (int i = best; i < na; i++) if (!p.v[n.a[i]].konst) c += std::fma(0.4f, std::min(3.f, dist(s, n.a[i])), 0.6f);
       return c;
     }
     case O_LOAD: return p.v[n.a[0]].konst ? 0 : dist(s, n.a[0]);
@@ -122,14 +126,15 @@ struct Solver {
       if (i == s.nd - 1 && s.pend == NOV && a2v[v] >= 0 && coming(s) >= 0) { h -= 0.9f; continue; }
       int u = uses(s, v);
       if (!u) h += 0.7f;
-      else if (p.v[v].konst) h -= p.v[v].words * 0.9f;
+      else if (p.v[v].konst) h = std::fma(-0.9f, float(p.v[v].words), h);
     }
     for (int i = 0; i < s.nr; i++) { int u = uses(s, s.R[i]); if (!u) h += 0.5f; else h += 0.25f; }
     // values that only exist in memory
     // values that only exist in memory, one reload per use; further uses of the others need a copy
     for (int v : multi) {
       int u = uses(s, v); if (!u) continue; int c = copies(s, v) + (s.pend == v); if (!c && !avail(s, v)) c = 1;
-      if (u > c) h += (u - c) * (p.v[v].homeaddr >= 0 ? PR[4] : PR[5]); if (c > 1 && p.v[v].homeaddr >= 0) h += (std::min(c, u) - 1) * PR[7];
+      if (u > c) h = std::fma(float(u - c), p.v[v].homeaddr >= 0 ? PR[4] : PR[5], h);
+      if (c > 1 && p.v[v].homeaddr >= 0) h = std::fma(float(std::min(c, u) - 1), PR[7], h);
     }
     // the operation that is easiest to do next, plus a hint of all the others
     float bestn = 1e9f; bool any = false; float sum = 0;
@@ -141,8 +146,10 @@ struct Solver {
       if (!ok) continue;
       float c = arrange(s, p.n[i]); if (c < bestn) bestn = c; sum += std::min(c, 3.f);
     }
-    if (any) { if (bestn < 1e8f) h += bestn + PR[2] * (sum - bestn); if (p.gk == G_EXACT) h += 0.2f * exitdist(s); }
-    else h += exitdist(s);
+    if (any) {
+      if (bestn < 1e8f) h += std::fma(PR[2], sum - bestn, bestn);
+      if (p.gk == G_EXACT) h = std::fma(0.2f, exitdist(s), h);
+    } else h += exitdist(s);
     return h;
   }
   u64 all[2]; vector<int> homed, multi; vector<int> defnode;
@@ -161,7 +168,7 @@ struct Solver {
     c += 0.8f * (s.nd - k);
     for (int i = k; i < nD; i++) c += p.v[tD[i]].konst ? p.v[tD[i]].words : 1.0f;
     int r = 0; while (r < s.nr && r < (int)p.gR.size() && s.R[r] == p.gR[r]) r++;
-    c += 0.8f * (s.nr - r) + 1.2f * (p.gR.size() - r);
+    c += std::fma(0.8f, float(s.nr - r), 1.2f * (p.gR.size() - r));
     // Order: what lies above the finished part has to travel over R, which keeps the order of D items
     // (lowest on top) and pops R items top first. Count the pairs that would come out wrong.
     int seq[MD + MR], q = 0;
@@ -169,8 +176,7 @@ struct Solver {
     for (int i = s.nr; i-- > r;) seq[q++] = s.R[i];
     int pos[MD + MR]; for (int i = 0; i < q; i++) { pos[i] = -1; for (int j = k; j < nD; j++) if (tD[j] == seq[i]) { pos[i] = j; break; } }
     int inv = 0; for (int i = 0; i < q; i++) if (pos[i] >= 0) for (int j = i + 1; j < q; j++) if (pos[j] >= 0 && pos[i] > pos[j]) inv++;
-    c += 0.6f * inv;
-    return c;
+    return std::fma(0.6f, float(inv), c);
   }
   vector<int> tD; bool forceR = false;
 
@@ -530,7 +536,7 @@ struct Solver {
       if (n.op == O_LOAD && n.ramload) loads[i >> 6] |= 1ull << (i & 63);
       float w = 1;
       if (n.op == O_LOAD) w = p.v[n.a[0]].virt ? 1.5f : 2; else if (n.op == O_MULLO || n.op == O_MULHI) w = 2; else if (n.op == O_STORE) w = 1.6f;
-      for (int a : n.a) if (p.v[a].konst) w += p.v[a].words * 0.9f;
+      for (int a : n.a) if (p.v[a].konst) w = std::fma(float(p.v[a].words), 0.9f, w);
       if (n.op == O_CALL || n.op == O_ICALL) { int k = 0; for (int a : n.a) k += !p.v[a].konst; w += PR[0] * k; }
       else for (int a : n.a) if (!p.v[a].konst) w += PR[1];
       nw[i] = w;
