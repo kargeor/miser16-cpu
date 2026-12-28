@@ -3,8 +3,9 @@ RTL := miser16cpu.v rtl/miser16cpu_soc.v
 PYTHON ?= python3
 MACHXO2 := fpga/machxo2
 BOARD_TEST := build/test-board
+MAPPING ?= area
 
-.PHONY: help run synth bitstream test-board swapcase format format-check
+.PHONY: help run synth bitstream test-board swapcase compare compare-area compare-artix7 format format-check
 
 help:
 	@echo "make run C=file.c        Run C on the Verilog SoC (defaults to Hello from C)"
@@ -12,6 +13,10 @@ help:
 	@echo "                         Both accept PW and AW for code and data address bits (default 9)"
 	@echo "make synth               Report MachXO2 resources and timing for Hello World"
 	@echo "make test-board          Simulate the three-pin case swap with Icarus Verilog"
+	@echo "make compare             Compare Miser, SERV and QERV on MachXO2 and time C workloads"
+	@echo "make compare-area        Run the same area and timing builds without a C toolchain"
+	@echo "                         MAPPING=area (default), stock, abc or short"
+	@echo "make compare-artix7      Compare both local Yosys builds on Cmod A7-35T, route in offline Docker"
 	@echo "make format              Format the CPU and optional memory wrapper"
 	@echo "make format-check        Check formatting without writing files"
 
@@ -20,6 +25,12 @@ run bitstream: export AW ?= 9
 run: export C ?= compiler/examples/hello.c
 run:
 	@$(PYTHON) tools/run_c.py --pw="$$PW" --aw="$$AW" -- "$$C"
+
+compare compare-area:
+	@$(PYTHON) bench/machxo2.py --mapping "$(MAPPING)" $(if $(filter compare-area,$@),--area-only)
+
+compare-artix7:
+	@$(PYTHON) bench/artix7.py
 
 synth:
 	@# A failed firmware build must not leave a previous run's reports in place.

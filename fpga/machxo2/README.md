@@ -73,6 +73,14 @@ contents and write modes, then repacks it and compares every byte.
 The default image is `build/bitstream/swapcase.bit`. The separate `make synth`
 timing experiment uses an external clock and automatic pin placement.
 
+Both builds use the [MachXO2 area settings](area.ys) and the same
+[two mapping rules](area_map.v) for the carry chain and logic multiplexer.
+These files are specific to the Yosys build. The CPU still works as a
+single Verilog file. Each build also runs a [formal check](../../verify/machxo2.ys)
+on the default core. Look in `equivalence.log` beside the timing report.
+The [benchmark guide](../../docs/machxo2.md#how-yosys-settings-affect-area)
+compares the settings on a system with reloadable instruction RAM.
+
 ## Build your own C program
 
 Pass one [Miser C](../../compiler/docs/language.md) source file with a `main`

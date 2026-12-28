@@ -8,7 +8,8 @@ proc
 memory_collect
 write_json build/bitstream/initial.json
 design -pop
-synth_lattice -family xo2 -top machxo2_minimal
+synth_lattice -family xo2 -top machxo2_minimal -run :map_gates
+script fpga/machxo2/area.ys
 # Initialize the four startup flip-flops through the device global reset.
 select -assert-count 4 t:TRELLIS_FF n:startup* %i
 setparam -set GSR "ENABLED" t:TRELLIS_FF n:startup* %i

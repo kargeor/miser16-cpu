@@ -1,0 +1,49 @@
+# Compare the default CPU to the mapped MachXO2 netlist. Bring all 45
+# state bits to the boundary so the check includes the next register values.
+reference:
+read_verilog miser16cpu.v
+hierarchy -check -top miser16cpu
+proc
+setattr -mod -unset keep_hierarchy
+flatten
+opt
+expose w:pc w:sp w:rsp w:stack_top w:address_reg w:carry
+rename miser16cpu gold
+design -stash reference
+
+# The comparison runner supplies its own mapped core for this step.
+map:
+read_verilog miser16cpu.v
+synth_lattice -family xo2 -top miser16cpu -run :map_gates
+script fpga/machxo2/area.ys
+
+prove:
+setattr -mod -unset keep_hierarchy
+flatten
+opt_clean
+select -assert-count 45 t:TRELLIS_FF
+expose miser16cpu/w:pc miser16cpu/w:sp miser16cpu/w:rsp miser16cpu/w:stack_top miser16cpu/w:address_reg miser16cpu/w:carry
+
+# Drop the black boxes cached by ABC9, including parameterized carry cells.
+# Replace them with the installed simulation models. Only the library's
+# unused I/O pad models contain tri-states.
+delete =A:blackbox
+logger -nowarn ^Yosys.has.only.limited.support.for.tri-state
+read_verilog -overwrite +/lattice/cells_sim_xo2.v
+hierarchy -check -top miser16cpu
+proc
+flatten -wb
+opt
+setattr -unset init w:*
+rename miser16cpu gate
+design -copy-from reference gold
+miter -equiv -flatten -make_outcmp gold gate compare
+hierarchy -check -top compare
+opt
+check -assert
+
+# Start in any common state, with arbitrary inputs (including reset).
+# Require equal outputs now and equal state and outputs after one edge.
+sat -seq 2 -set-at 1 cmp_pc 1 -set-at 1 cmp_sp 1 -set-at 1 cmp_rsp 1 \
+    -set-at 1 cmp_stack_top 1 -set-at 1 cmp_address_reg 1 -set-at 1 cmp_carry 1 \
+    -verify -prove trigger 0 -show-inputs -show-outputs compare

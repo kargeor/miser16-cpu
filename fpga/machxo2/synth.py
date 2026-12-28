@@ -143,7 +143,8 @@ def summarize(out, nextpnr_version, route_ok, clock_mhz, target):
     lines.extend(
         [
             "",
-            f"Before packing, Yosys mapped **{cells['LUT4']} LUT4s** and {cells['CCU2D']} carry cells. "
+            f"Before packing, Yosys mapped **{cells['LUT4']} LUT4s**, "
+            f"{cells.get('PFUMX', 0)} PFU muxes and {cells['CCU2D']} carry cells. "
             f"The design uses {usage['TRELLIS_IO']['used']} I/O pins.",
             "",
             f"**Critical path** · `{start['cell']}.{start['port']}` → `{end['cell']}.{end['port']}`  ",
@@ -233,6 +234,8 @@ def build(args, out):
     nextpnr = tool("NEXTPNR", "nextpnr-machxo2")
     banner = subprocess.check_output([nextpnr, "--version"], stderr=subprocess.STDOUT, text=True)
     version = banner.strip().splitlines()[-1].split("Version ")[-1].rstrip(")")
+    print("Proving the MachXO2 mapping against the default CPU", flush=True)
+    subprocess.run([yosys, "-q", "-l", out / "equivalence.log", "-s", "verify/machxo2.ys"], check=True)
     print(f"Mapping the UART SoC for {DEVICE}", flush=True)
     subprocess.run([yosys, "-q", "-l", out / "yosys.log", "-s", f"fpga/machxo2/{design}.ys"], check=True)
     if board:

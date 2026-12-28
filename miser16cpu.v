@@ -1,7 +1,7 @@
 // =============================================================================
 // Miser 16 CPU  |  16-bit, two-stack FPGA processor  |  Core v1, ISA 1.0
 // =============================================================================
-// This file contains the entire CPU, including both one-bit ALU helpers.
+// This file contains the entire CPU, including the ALU and stack pointer helpers.
 // Connect a synchronous instruction memory and a true dual-port data RAM.
 // Both data ports must be write-first. A write returns the new word on that
 // port at the same clock edge. Use one clock of read latency on all ports.
@@ -76,6 +76,17 @@ module miser16cpu #(
   reg io_read_pending;
   reg [AW-1:0] address_reg;
 
+  // A increments on lda. A bit toggles when all lower bits are ones.
+  // These short AND terms can share LUTs with the load-from-T mux.
+  wire [AW-1:0] address_plus_one;
+  assign address_plus_one[0] = ~address_reg[0];
+  genvar address_bit;
+  generate
+    for (address_bit = 1; address_bit < AW; address_bit = address_bit + 1) begin : increment_address
+      assign address_plus_one[address_bit] = address_reg[address_bit] ^ (&address_reg[address_bit-1:0]);
+    end
+  endgenerate
+
   // ---------------------------------------------------------------------------
   // Instruction decode
   // ---------------------------------------------------------------------------
@@ -135,7 +146,27 @@ module miser16cpu #(
   // Decode once for all 16 bits. A branch passes T through, except jz,
   // which selects N to pop the condition. Comparisons select zero here
   // and insert their Boolean result in bit 0 after the result mux.
-  wire [2:0] logic_select = (is_alu && !stall) ? (is_compare ? 3'd7 : alu_function) : is_jz ? 3'd1 : 3'd0;
+  //
+  // Translate the ISA codes once. Internally, bit 2 selects between two
+  // groups of four functions. Only the first group needs Q and only the
+  // second needs N. See miser16_logic_function below for the bit slice.
+  reg [2:0] logic_select;
+  always @* begin
+    if (!is_alu || stall) logic_select = is_jz ? 3'b100 : 3'b000;
+    else if (is_compare) logic_select = 3'b011;
+    else begin
+      case (alu_function)
+        3'd0:    logic_select = 3'b000;  // T
+        3'd1:    logic_select = 3'b100;  // N
+        3'd2:    logic_select = 3'b001;  // Q
+        3'd3:    logic_select = 3'b110;  // N & T
+        3'd4:    logic_select = 3'b111;  // N | T
+        3'd5:    logic_select = 3'b101;  // N ^ T
+        3'd6:    logic_select = 3'b010;  // ~T
+        default: logic_select = 3'b011;  // zero
+      endcase
+    end
+  end
   wire [1:0] result_select = is_literal ? 2'd3 : (is_alu && !stall && !is_compare) ? alu_group : 2'd0;
 
   // Q usually comes from port 2. After ld/lda it carries the loaded word.
@@ -150,17 +181,25 @@ module miser16cpu #(
   // ---------------------------------------------------------------------------
   // Arithmetic and comparisons
   // ---------------------------------------------------------------------------
-  // One extra bit captures carry out. N - T uses N + ~T + 1, so a carry
-  // means no borrow. The +c and -c instructions feed the saved carry back in.
+  // N - T uses N + ~T + 1, so a carry means no borrow. The +c and -c
+  // instructions feed the saved carry back into the same 16-bit adder.
   wire subtract = alu_function[0];  // also set for every comparison
   reg carry;
   wire carry_in = (HAS_CARRY && alu_group == 2'b01 && alu_function[1]) ? carry : subtract;
-  wire [WORD_BITS:0]
-      sum = {1'b0, stack_second} + {1'b0, stack_top ^ {WORD_BITS{subtract}}} + {{WORD_BITS{1'b0}}, carry_in};
+  wire carry_out;
+  wire [WORD_BITS-1:0] sum;
+  miser16_add arithmetic (
+    .second   (stack_second),
+    .top      (stack_top),
+    .subtract (subtract),
+    .carry_in (carry_in),
+    .sum      (sum),
+    .carry_out(carry_out)
+  );
 
   // For signed comparisons with opposite signs, the negative operand is
   // smaller. Using the sign of N - T would give the wrong answer on overflow.
-  wire unsigned_less = !sum[WORD_BITS];
+  wire unsigned_less = !carry_out;
   wire signed_less = (stack_second[WORD_BITS-1] ^ stack_top[WORD_BITS-1]) ? stack_second[WORD_BITS-1] :
       sum[WORD_BITS-1];
   wire top_is_zero = ~|stack_top;
@@ -233,9 +272,16 @@ module miser16cpu #(
   wire data_pop = is_jz || (is_alu && stack_action == 2'b11);
   wire data_replace = is_alu && stack_action == 2'b10;
 
-  // The addend is +1 on push, all ones (-1) on pop and zero otherwise.
-  // Keeping only SPW bits gives circular wraparound for free.
-  wire [SPW-1:0] sp_next = sp + {{(SPW - 1) {data_pop && !hold}}, (data_push || data_pop) && !hold};
+  // Holding both controls low keeps the same RAM address during a wait.
+  wire [SPW-1:0] sp_next;
+  miser16_pointer #(
+    .WIDTH(SPW)
+  ) sp_step (
+    .pointer(sp),
+    .push   (data_push && !hold),
+    .pop    (data_pop && !hold),
+    .result (sp_next)
+  );
   assign s_addr  = {{(AW - SPW) {1'b1}}, sp_next};
   assign s_wdata = {{(RAM_BITS - WORD_BITS) {1'b0}}, stack_top};
   assign s_we    = !rst && !stall && !hold && (data_push || data_replace);
@@ -249,10 +295,20 @@ module miser16cpu #(
   // multiply. After a store the next instruction must also avoid reading Q.
   wire return_push = is_call || push_return_bit;
   wire return_pop = is_return || pop_return_bit;
-  wire [RPW-1:0]
-      rsp_next = rsp + {{(RPW - 1) {return_pop && !return_push && !hold}}, (return_push || return_pop) && !hold};
+  // A push takes priority if a return and a push coincide.
+  wire [RPW-1:0] rsp_next;
+  miser16_pointer #(
+    .WIDTH(RPW)
+  ) rsp_step (
+    .pointer(rsp),
+    .push   (return_push && !hold),
+    .pop    ((return_pop && !return_push) && !hold),
+    .result (rsp_next)
+  );
 
-  wire [PW-1:0] sequential_pc = pc + 1'b1;
+  // PC + 1 toggles bit zero on every step. The old low bit is the carry
+  // into the upper bits. With PW = 9 the increment fits two CARRY4s.
+  wire [PW-1:0] sequential_pc = {pc[PW-1:1] + pc[0], ~pc[0]};
   wire use_top_address = is_store || (is_load && !address_mode);
   wire load_from_address_reg = is_load && address_mode;
   assign m_addr = use_top_address ? stack_top[AW-1:0] :
@@ -281,9 +337,14 @@ module miser16cpu #(
   wire address_differs = HAS_A && (address_reg != m_rdata[AW-1:0]);
   wire branch_taken = is_jmp || is_call || (is_jz && top_is_zero) || (is_jna && address_differs);
   wire [PW-1:0] return_address = m_rdata[PW-1:0];
-  wire [PW-1:0] pc_next = (stall || hold) ? pc :
-      branch_taken ? instruction[PW-1:0] : is_return ? return_address : sequential_pc;
-  assign i_addr = rst ? {PW{1'b0}} : pc_next;
+  // Share the selector across all PC bits. Include reset in the selection
+  // so the instruction address needs no separate row of reset gates.
+  (* keep *) wire [1:0] pc_source;
+  assign pc_source = rst ? 2'd3 : branch_taken ? 2'd1 : is_return ? 2'd2 : 2'd0;
+  wire [PW-1:0] selected_pc = pc_source[1] ?
+      (pc_source[0] ? {PW{1'b0}} : return_address) : (pc_source[0] ? instruction[PW-1:0] : sequential_pc);
+  wire [PW-1:0] pc_next = ((stall || hold) && !rst) ? pc : selected_pc;
+  assign i_addr = pc_next;
 
   // ---------------------------------------------------------------------------
   // Rising edge  |  Commit the instruction
@@ -293,7 +354,7 @@ module miser16cpu #(
   // gates on the output ports suppress writes and I/O during reset.
   always @(posedge clk) begin
     if (!hold) stack_top <= next_stack_top;
-    if (HAS_CARRY && is_alu && !stall && !hold && alu_group == 2'b01) carry <= sum[WORD_BITS];
+    if (HAS_CARRY && is_alu && !stall && !hold && alu_group == 2'b01) carry <= carry_out;
 
     if (rst) begin
       pc              <= 0;
@@ -319,7 +380,7 @@ module miser16cpu #(
     // lda used the old A on port 2. Advance A for the next access.
     if (HAS_A && !hold) begin
       if (set_address) address_reg <= stack_top[AW-1:0];
-      else if (is_load && address_mode) address_reg <= address_reg + 1'b1;
+      else if (is_load && address_mode) address_reg <= address_plus_one;
     end
   end
 endmodule
@@ -328,31 +389,23 @@ endmodule
 // =============================================================================
 // One-bit logic function (LFN)
 // =============================================================================
-// LFN means "logic function". For the logic group, instruction bits [10:8]
-// select one of the eight rows below. Three operand bits and three select
-// bits fit in one six-input lookup table (LUT6).
-//
-// Both helpers are combinational. Each case assigns out on every path.
-// keep_hierarchy helps Yosys keep the shared decode outside the bit slices.
+// LFN means "logic function". select_code is the internal code from
+// the decoder. Each group below uses two data inputs and two select bits.
+// A LUT4 FPGA can use one LUT per group and one to choose between them.
+// A LUT6 FPGA can fit the entire function in a single LUT. keep_hierarchy
+// keeps the shared instruction decoder outside all 16 copies.
 (* keep_hierarchy *)
 module miser16_logic_function (
   input  wire [2:0] select_code,
   input  wire       top_bit,
   input  wire       second_bit,
   input  wire       read_bit,
-  output reg        out
+  output wire       out
 );
-  always @*
-    case (select_code)
-      3'd0:    out = top_bit;
-      3'd1:    out = second_bit;
-      3'd2:    out = read_bit;
-      3'd3:    out = second_bit & top_bit;
-      3'd4:    out = second_bit | top_bit;
-      3'd5:    out = second_bit ^ top_bit;
-      3'd6:    out = ~top_bit;
-      default: out = 1'b0;  // 111 also supplies the zeros for comparisons
-    endcase
+  wire with_second = select_code[1] ? (select_code[0] ? (second_bit | top_bit) : (second_bit & top_bit)) :
+      (select_code[0] ? (second_bit ^ top_bit) : second_bit);
+  wire with_read = select_code[1] ? (select_code[0] ? 1'b0 : ~top_bit) : (select_code[0] ? read_bit : top_bit);
+  assign out = select_code[2] ? with_second : with_read;
 endmodule
 
 // =============================================================================
@@ -377,4 +430,54 @@ module miser16_result_mux (
       2'd2:    out = shift_bit;
       default: out = literal_bit;
     endcase
+endmodule
+
+// =============================================================================
+// Add and subtract
+// =============================================================================
+// Keep the XOR inside the adder so synthesis can combine it with the
+// carry chain's propagate logic even when N comes straight from RAM.
+(* keep_hierarchy *)
+module miser16_add (
+  input  wire [15:0] second,
+  input  wire [15:0] top,
+  input  wire        subtract,
+  input  wire        carry_in,
+  output wire [15:0] sum,
+  output wire        carry_out
+);
+  wire [15:0] addend = top ^ {16{subtract}};
+  assign sum       = second + addend + carry_in;
+
+  // Equal high bits force the carry out to that bit. Opposite high bits
+  // pass the incoming carry through and invert it in the sum. Recovering
+  // the carry here avoids extending the adder to a seventeenth bit.
+  assign carry_out = (second[15] == addend[15]) ? second[15] : ~sum[15];
+endmodule
+
+// =============================================================================
+// Circular stack pointer
+// =============================================================================
+// Bit zero toggles on either move. On a push, carry through trailing ones.
+// On a pop, borrow through trailing zeros. The generate loop stops at the
+// top bit, so the pointer wraps in both directions. Only one direction is
+// active at a time. Both low means hold.
+(* keep_hierarchy *)
+module miser16_pointer #(
+  parameter WIDTH = 5
+) (
+  input  wire [WIDTH-1:0] pointer,
+  input  wire             push,
+  input  wire             pop,
+  output wire [WIDTH-1:0] result
+);
+  wire [WIDTH-1:0] toggle;
+  assign toggle[0] = push || pop;
+  genvar position;
+  generate
+    for (position = 1; position < WIDTH; position = position + 1) begin : step
+      assign toggle[position] = toggle[position-1] && (pointer[position-1] == push);
+    end
+  endgenerate
+  assign result = pointer ^ toggle;
 endmodule

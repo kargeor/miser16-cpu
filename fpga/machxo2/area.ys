@@ -1,0 +1,15 @@
+# Enter after synth_lattice -family xo2 -top <top> -run :map_gates.
+# Select only the mux one step upstream of the logic function's output.
+# Leave all other muxes to ABC, including those in the RAM interfaces.
+select -set logic_mux t:miser16_logic_function %M o:out %i %ci1 t:$mux %i
+techmap -map fpga/machxo2/area_map.v t:miser16_add @logic_mux
+
+# The benchmark can start here to isolate the effect of ABC alone.
+gates:
+synth_lattice -family xo2 -run map_gates:map_luts
+
+# Map to four-input LUTs with area as the objective. Try four rounds
+# each of area-flow and exact-area recovery before local simplification.
+abc -lut 4 -script +strash;dc2;dch,-f;if,-K,4,-a,-F,4,-A,4;mfs2;lutpack,-S,1
+clean
+synth_lattice -family xo2 -run map_cells:

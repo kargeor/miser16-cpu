@@ -1,5 +1,7 @@
 read_verilog miser16cpu.v rtl/miser16cpu_soc.v examples/uart/miser16cpu_example.v fpga/machxo2/hello.v
-synth_lattice -family xo2 -top machxo2_hello -json build/synth/mapped.json
+synth_lattice -family xo2 -top machxo2_hello -run :map_gates
+script fpga/machxo2/area.ys
 check -assert
+write_json build/synth/mapped.json
 # Count every instance of the CPU's LUT helpers as well as cells in the top.
 tee -o build/synth/stats.json stat -json -top machxo2_hello

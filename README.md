@@ -15,7 +15,7 @@ The default core executes each instruction in **one clock**, including taken bra
 [Two stacks, one RAM](#two-stacks-one-ram) · [Try it yourself](#try-it-yourself) · [Run C in RTL](#run-c-in-rtl) ·
 [Hello World on the SoC](#hello-world-on-the-example-soc) · [Three-pin demo](#three-pin-machxo2-demo) ·
 [Run C on MachXO2](#run-c-on-machxo2) · [MachXO2 synthesis](#machxo2-synthesis) ·
-[Instruction set](#instruction-set)
+[Benchmarks](#miser-vs-serv-and-qerv) · [Instruction set](#instruction-set)
 
 ## Inside the CPU
 
@@ -400,10 +400,12 @@ SoC, including both memories, UART and LEDs. Tool versions and placement affect 
 
 | Packed logic sites | Flip-flops | Block RAMs | Post-route Fmax | Setup slack at 25 MHz |
 |---:|---:|---:|---:|---:|
-| 370 / 1,280 | 84 / 1,280 | 3 / 7 | 62.56 MHz | +24.02 ns |
+| 274 / 1,280 | 84 / 1,280 | 3 / 7 | 50.06 MHz | +20.02 ns |
 
-Yosys mapped 286 LUT4s and 29 carry cells before packing. The packed site count
-includes carry logic. One block RAM holds instructions and two hold data and stacks.
+The [MachXO2 mapping](fpga/machxo2/area.ys) used 228 LUT4s, 16 dedicated muxes
+and 16 carry cells before packing. The packed site count includes carry logic.
+One block RAM holds instructions and two hold data and stacks.
+Both `make synth` and `make bitstream` [check the default CPU mapping against the RTL](verify/machxo2.ys).
 The build fails if either data RAM port loses write-first behavior or timing misses 25 MHz.
 
 Read `build/synth/summary.md` for the slowest clocked path and its routing delay.
@@ -415,6 +417,97 @@ It includes the Yosys cell counts (`stats.json`), nextpnr utilization and timing
 Only the [clock pin](fpga/machxo2/hello.lpf) is fixed. The other pins are placed
 automatically. These estimates cover internal timing only. A board build needs
 its own pin assignments and I/O constraints.
+
+## Miser vs SERV and QERV
+
+**SERV is the reference (0%) in every row.** Positive percentages mean fewer
+resources, fewer cycles or a higher clock rate. Negative percentages mean the
+opposite. We divide each difference by SERV's value before rounding.
+
+Each system has 1 KiB of reloadable instruction RAM, 1 KiB of data RAM and a
+16-bit output port. Core counts exclude memory and the loader. The results
+below use Yosys 0.72 and ten placement seeds per system.
+
+### MachXO2
+
+On the **LCMXO2-1200HC-6TG100C**, Miser used **8.0% fewer system LUT4s**
+and **1.8% fewer packed sites** than SERV with the default `area` settings.
+SERV reached the highest clock rate. All three met 25 MHz on every seed
+with nextpnr 0.11.1.
+
+| Metric | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
+|---|---:|---:|---:|---:|---:|
+| Core LUT4s | 189 | 184 | **+2.6%** | 274 | −45.0% |
+| System LUT4s | 199 | 183 | **+8.0%** | 287 | −44.2% |
+| Packed sites | 221 | 217 | **+1.8%** | 329 | −48.9% |
+| Flip-flops | 166 | 45 | **+72.9%** | 195 | −17.5% |
+| Block RAMs | 5 | 3 | **+40.0%** | 5 | 0.0% |
+| Median Fmax (MHz) | 78.59 | 66.21 | **−15.7%** | 64.08 | −18.5% |
+
+Yosys counts LUT4s before packing. Packed sites include carry logic.
+All three use the same ABC settings. Two [Miser-specific rules](fpga/machxo2/area_map.v)
+map the logic selector to dedicated muxes and fold subtraction into the carry chain.
+These changes and the ABC settings cut Miser's packed logic from 277 to 217 sites.
+
+The lead depends on the mapping. With short adders in LUTs, SERV used five
+fewer sites than Miser. Native Yosys 0.63+194 tied the two at 220 sites with
+the default area settings.
+
+<details>
+<summary>Compare stock Yosys and alternative MachXO2 settings</summary>
+
+| Setting and metric | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
+|---|---:|---:|---:|---:|---:|
+| Stock system LUT4s | 212 | 243 | **−14.6%** | 297 | −40.1% |
+| Stock packed sites | 234 | 277 | **−18.4%** | 339 | −44.9% |
+| Stock median Fmax (MHz) | 86.97 | 67.96 | **−21.9%** | 70.48 | −19.0% |
+| ABC only, packed sites | 221 | 255 | **−15.4%** | 329 | −48.9% |
+| Short adders, packed sites | 208 | 213 | **−2.4%** | 310 | −49.0% |
+
+See [all four mappings](docs/machxo2.md#how-yosys-settings-affect-area)
+for both toolchains and the timing trade-offs.
+
+</details>
+
+### C workloads at the same clock
+
+Each CPU ran the [same C loops](bench/workload.c) in RTL simulation. We
+counted cycles from the start marker through the final output. For example,
+at 25 MHz, CRC-32 took 3.63 ms on Miser and 37.35 ms on SERV.
+
+| Workload (cycles) | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
+|---|---:|---:|---:|---:|---:|
+| CRC-16, 256 bytes | 1,244,994 | 29,559 | **+97.6%** | 370,282 | +70.3% |
+| CRC-32, 256 bytes | 933,816 | 90,850 | **+90.3%** | 280,204 | +70.0% |
+| Sum 128 × 32-bit words | 40,560 | 3,335 | **+91.8%** | 12,660 | +68.8% |
+
+Run `make compare` for the full comparison or `make compare-area` for area and timing.
+Use `make compare-area MAPPING=stock` for the baseline. Substitute `abc` or `short`
+to test the other settings. These commands fetch a pinned [SERV checkout](https://github.com/olofk/serv)
+under the ignored `build/` directory on first use. The [benchmark guide](docs/machxo2.md)
+covers dependencies, compiler settings, code sizes and per-seed timing.
+The three-pin UART demo uses a different circuit.
+
+### Artix-7
+
+On the **Cmod A7-35T** (XC7A35T-CPG236-1), Miser used **17.7% fewer physical
+LUT positions** and **39.8% fewer slices** than SERV. Routed counts are
+medians across the ten nextpnr-xilinx placements.
+
+| Metric | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
+|---|---:|---:|---:|---:|---:|
+| Core LUTs | 167 | 144 | **+13.8%** | 231 | −38.3% |
+| System LUTs | 178 | 146 | **+18.0%** | 244 | −37.1% |
+| Routed LUT positions | 178 | 146.5 | **+17.7%** | 268 | −50.6% |
+| Occupied slices | 85.5 | 51.5 | **+39.8%** | 117.5 | −37.4% |
+| Flip-flops | 150 | 45 | **+70.0%** | 175 | −16.7% |
+| RAMB18 blocks | 4 | 2 | **+50.0%** | 4 | 0.0% |
+
+The first two rows count LUTs at synthesis. Routed positions count each
+physical LUT once even when two functions share it. This router version
+skips block RAM timing, so the reports cannot establish the maximum CPU clock.
+See the [Artix-7 comparison](docs/artix7.md) for the counter and ALU changes,
+both Yosys versions and the offline `make compare-artix7` setup.
 
 ## Connect the core
 
