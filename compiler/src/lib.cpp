@@ -30,7 +30,8 @@ ul __mul32(ul a, ul b) {
 #else
 ul __umul32(u a, u b) {
   ul p = 0, x = a;
-  for (; b; b >>= 1) { if (b & 1) p += x; x += x; }
+  // The last doubling is unused once the multiplier reaches zero.
+  do { if (b & 1) p += x; if (!(b >>= 1)) break; x += x; } while (1);
   return p;
 }
 long __smul32(int a, int b) { long p = __umul32(a, b); if (a < 0) p -= (ul)(u)b << 16; if (b < 0) p -= (ul)(u)a << 16; return p; }
@@ -48,7 +49,7 @@ ul __udiv32(ul n, ul d) {
     // Before the last step at most 31 dividend bits have been consumed.
     // The partial remainder therefore still fits after shifting left.
     r += r; r |= n >> 31; n += n;
-    if (r >= d) { r -= d; n |= 1; }
+    if (r >= d) { r -= d; ++n; }  // the preceding shift cleared bit zero
   } while (--i);
   __rem32 = r;
   return n;

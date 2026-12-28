@@ -15,6 +15,9 @@ Sym *libsym(const char *name) { Sym *s = M.get(name); s->is_func = true; s->lib 
 // ---- assembler for asm functions ----
 struct AW { const char *n; u16 e; };
 static const AW words1[] = {
+  // Runtime shorthand for existing ALU combinations. Keep N under N+T,
+  // or push a copy of T while issuing the read addressed by T.
+  {"+keep", 0x4800}, {"dupload", 0x4028},
   {"nop", 0x4000}, {"dup", 0x4020}, {"over", 0x4120}, {"swap", 0x4140}, {"drop", 0x4160}, {"nip", 0x4060}, {"+", 0x4860}, {"-", 0x4960}, {"+c", 0x4A60}, {"-c", 0x4B60},
   {"and", 0x4360}, {"or", 0x4460}, {"xor", 0x4560}, {"invert", 0x4600}, {"u2/", 0x5000}, {"2/", 0x5100}, {"<", 0x5960}, {"u<", 0x5B60}, {"0=", 0x5D00}, {"0<>", 0x5F00},
   {"ld", 0x4008}, {"lda", 0x4009}, {"qr", 0x4200}, {"q", 0x4220}, {"!", 0x4170}, {"!a", 0x4070}, {"a!", 0x4178}, {"mul", 0x4019}, {"mulh", 0x401D}, {"r@", 0x4220}, {"r>", 0x4224}, {"n>r", 0x4062}, {"rdrop", 0x4004}, {"exit", 0x4080}};
@@ -76,6 +79,7 @@ static bool uses_ret_r(const MI &m) { return reads_q(m) || net_r(m) || is_ret(m)
 int progwords(const vector<Item> &p) { int n = 0; for (auto &i : p) if (i.label < 0) n += wsize(i.mi); return n; }
 
 struct Linker {
+  static constexpr double runtimeWeight = 1e6;
   vector<Item> prog; int nl = 1; map<Sym *, int> flabel;
   int lab(Sym *s) { auto it = flabel.find(s); if (it != flabel.end()) return it->second; return flabel[s] = nl++; }
 
@@ -348,6 +352,63 @@ struct Linker {
     }
     return false;
   }
+  // The general outliner cannot share sequences that change the depth
+  // of the return stack. For these pairs we know exactly where to park
+  // the caller PC. Move it through the data stack, put it back above
+  // the result, then return. Never use its undefined upper bits as data.
+  // Run last so no further outlining treats these calls as R-balanced.
+  bool shareShuffles() {
+    constexpr u16 swap = 0x4140, fromR = 0x4224, toR = 0x4062, exit = 0x4080;
+    constexpr u16 copyPush = 0x4042, drop = 0x4160, swapRet = 0x41c0, dropRet = 0x41e0;
+    constexpr u16 load = 0x4008, read = 0x4200, readPush = 0x4262;
+    struct Pattern { u16 first, second; vector<u16> body; };
+    const Pattern patterns[] = {
+      {load, readPush, {load, read, swap, fromR, toR, swap, toR, exit}},
+      {toR, toR, {toR, swap, fromR, fromR, toR, toR, swap, toR, exit}},
+      {fromR, swap, {fromR, fromR, toR, swapRet}},
+      {swap, toR, {fromR, copyPush, toR, dropRet}},
+      {swap, fromR, {swap, fromR, fromR, toR, exit}},
+      {toR, swap, {swap, fromR, copyPush, toR, drop, swapRet}},
+      {fromR, fromR, {fromR, fromR, swap, fromR, toR, exit}},
+    };
+    vector<Item> helpers;
+    for (const Pattern &p : patterns) {
+      vector<size_t> positions;
+      for (size_t i = 0; i + 1 < prog.size(); ++i) {
+        if (prog[i].label >= 0 || prog[i + 1].label >= 0 || prog[i].pin || prog[i + 1].pin ||
+            !(prog[i].mi == MI{MI_ALU, p.first}) || !(prog[i + 1].mi == MI{MI_ALU, p.second})) continue;
+        // Keep very frequent shuffles inline. The helpers cost several
+        // cycles per call, so use the same cutoff as the assembly runtime.
+        if (prog[i].w >= runtimeWeight) continue;
+        // Q immediately after an issued read or multiply is not R.
+        if (p.first == fromR && i && fallhaz(i - 1)) continue;
+        positions.push_back(i++);
+      }
+      if (positions.size() <= p.body.size()) continue;
+      Item label;
+      label.label = nl++;
+      label.fn = M.get("(shared)");
+      helpers.push_back(label);
+      for (u16 word : p.body) {
+        Item item;
+        item.mi = MI{MI_ALU, word};
+        helpers.push_back(item);
+      }
+      if (record_bodies) {
+        Item first, second;
+        first.mi = MI{MI_ALU, p.first};
+        second.mi = MI{MI_ALU, p.second};
+        shared.emplace(label.label, SharedBody{{first, second}, (int)p.body.size() - 1});
+      }
+      for (auto it = positions.rbegin(); it != positions.rend(); ++it) {
+        prog[*it].mi = MI{MI_CALL, 0, label.label};
+        prog.erase(prog.begin() + *it + 1);
+      }
+    }
+    prog.insert(prog.end(), helpers.begin(), helpers.end());
+    return !helpers.empty();
+  }
+
   void fixhazards() {
     for (size_t k = 1; k < prog.size(); k++) {
       if (prog[k].label >= 0) continue; size_t p = k; bool lab = false;
@@ -390,6 +451,14 @@ struct Linker {
       size_t next = k + 1;
       while (next < prog.size() && prog[next].label >= 0) ++next;
       int pad = next < prog.size() && hazard(body.back().mi, prog[next].mi);
+      // If the preceding call also expands, its last word may be a
+      // store. Budget a possible spacer before an exposed R read.
+      size_t prev = k;
+      while (prev && prog[prev - 1].label >= 0) --prev;
+      if (reads_q(body.front().mi) && prev && prog[prev - 1].mi.k == MI_CALL) {
+        auto before = shared.find(prog[prev - 1].mi.val);
+        if (before != shared.end() && haz_store(before->second.items.back().mi)) ++pad;
+      }
       int words = (int)body.size() - 1 + pad;
       sites.push_back({k, words, double(count) * (found->second.overhead - pad) / words});
     }
@@ -493,7 +562,7 @@ void link(vector<CFunc> &funcs, Output &out, const vector<long> &hits, int max_w
     auto it = cf.find(s);
     size_t from = L.prog.size();
     if (it != cf.end()) { L.add(*it->second, s == mainsym && !maincalled); for (size_t q = from; q < L.prog.size(); q++) { L.prog[q].hot = it->second->f->hot; L.prog[q].w = std::max(0.1, count[s]) * std::pow(8.0, std::min(5, L.prog[q].depth)); } }
-    else { L.add_asm(s, s->fn && s->fn->is_asm ? s->fn->asm_body : findasm(s->name)->text); for (size_t q = from; q < L.prog.size(); q++) L.prog[q].w = 1e6; }
+    else { L.add_asm(s, s->fn && s->fn->is_asm ? s->fn->asm_body : findasm(s->name)->text); for (size_t q = from; q < L.prog.size(); q++) L.prog[q].w = Linker::runtimeWeight; }
   }
   for (auto &l : ladder) {
     bool left = l.first == "__shl"; u16 e = left ? 0x4860 : l.first == "__shr" ? 0x5000 : 0x5100;
@@ -526,6 +595,14 @@ void link(vector<CFunc> &funcs, Output &out, const vector<long> &hits, int max_w
       for (int k = 0; k < 10 && L.jumps(); ++k) {}
       L.foldret();
     }
+  }
+  // Compared with the original pair each helper needs at most one
+  // additional slot on each stack. Keep the inline form on tight stacks.
+  if (O.maxsw && O.opt && O.outline && md.d < (1 << O.spw) && md.r + L.keepout < (1 << O.rpw)
+      && L.shareShuffles()) {
+    ++md.d;
+    ++L.keepout;
+    while (L.tailmerge()) {}
   }
   L.foldret(); L.fixhazards();
   if (!hits.empty()) L.inlineHotCalls(hits, max_words);

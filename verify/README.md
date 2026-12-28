@@ -14,7 +14,7 @@ The tools below are only needed for simulation and verification.
 | `make test-board` | [Three-pin MachXO2](../fpga/machxo2/README.md) startup, UART case swap for all 256 bytes and LED toggles | Compiler build tools and Icarus Verilog |
 | `python3 verify/test_bitstream.py` | Custom C firmware, RAM initialization, tiny programs and failed rebuilds | Compiler build tools and [MachXO2 tools](../fpga/machxo2/README.md#build-and-check-the-image) |
 | `python3 verify/test_run_c.py` | [C runner](../README.md#run-c-in-rtl), multiple source files, UART I/O, LED trace and timeout | Compiler build tools and Icarus Verilog |
-| `sh compiler/test/c/run.sh --rtl` | Return values and UART bytes for all 42 compiler cases on the Verilog CPU | Compiler build tools and Icarus Verilog |
+| `sh compiler/test/c/run.sh --rtl` | Return values and UART bytes for all 56 compiler cases on the Verilog CPU | Compiler build tools and Icarus Verilog |
 
 The scripts exit with a nonzero status on failure. Generated files go under `build/`.
 For Yosys, the scripts try `yowasp-yosys` first and then `yosys`. Set `YOSYS` or `CXX`
@@ -42,9 +42,9 @@ make bitstream YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-machxo2
 The CPU job also checks for known local-only paths in Git, including private notes,
 downloaded sources and build outputs. Review the origin of new files separately.
 The compiler job fetches and verifies the [widcc front end](../compiler/README.md#where-the-c-front-end-comes-from)
-and runs 42 tests in the compiler simulator. It then runs [Hello World](../examples/uart/README.md)
+and runs 56 tests in the compiler simulator. It then runs [Hello World](../examples/uart/README.md)
 on the example SoC with hardware wait states, software polling and the program loader.
-It also tests the C runner and repeats the 42 compiler cases on the Verilog SoC.
+It also tests the C runner and repeats the 56 compiler cases on the Verilog SoC.
 
 The synthesis job builds the default firmware and checks the routed SoC at 25 MHz.
 The [report script](../fpga/machxo2/synth.py) checks block RAM inference and

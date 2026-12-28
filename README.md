@@ -570,47 +570,52 @@ They exceed the MachXO2-1200's on-chip capacity. The projections assume
 unchanged memory latency in cycles and are independent of the FPGA Fmax estimates.
 
 **Standard builds** use miser16cc 1.0 `-O1` and RV32 GCC 15.2.0 `-O3`.
-Enabling MUL raises Miser's throughput per clock by 92.0%.
+Enabling MUL raises Miser's throughput per clock by 93.2%.
 
 | CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
 |---|---:|---:|---:|---:|
 | SERV | 16,844 (ref.) | 0.024182 | 0.605 | 1.00× (ref.) |
-| Miser | 8,188 (+51.4%) | 0.372354 | 9.309 | 15.40× (+1,439.8%) |
-| Miser + MUL | 8,180 (+51.4%) | 0.715056 | 17.876 | 29.57× (+2,857.0%) |
+| Miser | 8,188 (+51.4%) | 0.398643 | 9.966 | 16.49× (+1,548.5%) |
+| Miser + MUL | 8,188 (+51.4%) | 0.769992 | 19.250 | 31.84× (+3,084.2%) |
 | QERV | 16,844 (0.0%) | 0.079379 | 1.984 | 3.28× (+228.3%) |
 | SERV + C | 11,968 (+28.9%) | 0.024040 | 0.601 | 0.99× (−0.6%) |
 | QERV + C | 11,968 (+28.9%) | 0.077876 | 1.947 | 3.22× (+222.0%) |
 
 **Size-optimized builds** add `--compact` for Miser and use GCC `-Os`.
-RV32IC needs 5,400 bytes, 9.2% less code than compact Miser. SERV and
-QERV both spend extra cycles fetching instructions that start halfway
-through a 32-bit word.
+Both Miser builds now fit below RV32IC’s **5,400 bytes** without training.
+Miser saves **74 bytes** and Miser + MUL saves **116 bytes**. The compiler
+shares repeated loop bodies and stack operations and combines adjacent
+word accesses. Switch tables use 26 words (52 bytes) of data RAM. As on
+RISC-V, the code sizes below exclude data and stacks.
 
 | CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
 |---|---:|---:|---:|---:|
 | SERV | 8,136 (ref.) | 0.021189 | 0.530 | 1.00× (ref.) |
-| Miser | 5,944 (+26.9%) | 0.310704 | 7.768 | 14.66× (+1,366.3%) |
-| Miser + MUL | 5,882 (+27.7%) | 0.557341 | 13.934 | 26.30× (+2,530.3%) |
+| Miser | 5,326 (+34.5%) | 0.314647 | 7.866 | 14.85× (+1,384.9%) |
+| Miser + MUL | 5,284 (+35.1%) | 0.561790 | 14.045 | 26.51× (+2,551.3%) |
 | QERV | 8,136 (0.0%) | 0.069481 | 1.737 | 3.28× (+227.9%) |
 | SERV + C | 5,400 (+33.6%) | 0.021019 | 0.525 | 0.99× (−0.8%) |
 | QERV + C | 5,400 (+33.6%) | 0.067680 | 1.692 | 3.19× (+219.4%) |
 
-#### Profile-guided inlining under 6,000 bytes
+#### Profile-guided inlining under 5,400 bytes
 
-With a 5,998-byte limit, the compact builds leave 54 bytes free on Miser
-and 116 bytes on Miser + MUL. The linker spends those bytes on inlining
-the most frequently called pieces of shared code.
+The linker spends the remaining 72 bytes on Miser and 114 bytes on
+Miser + MUL to inline frequently executed code. Both guided images use
+**5,398 bytes** (2,699 instructions), one instruction below the RV32IC
+code size.
 [`make coremark-profile`](docs/coremark.md#profile-guided-inlining-experiment)
 trains on the validation input and measures throughput on the performance
 input. Both inputs run the same guided instruction image in RTL.
 
 | CPU | Compact → guided bytes | Compact CoreMark/MHz | Guided CoreMark/MHz | Gain vs compact | Guided at 25 MHz (projected) |
 |---|---:|---:|---:|---:|---:|
-| Miser | 5,944 → 5,998 | 0.310704 | 0.352169 | +13.3% | 8.804 |
-| Miser + MUL | 5,882 → 5,998 | 0.557341 | 0.641888 | +15.2% | 16.047 |
+| Miser | 5,326 → 5,398 | 0.314647 | 0.352673 | +12.1% | 8.817 |
+| Miser + MUL | 5,284 → 5,398 | 0.561790 | 0.647303 | +15.2% | 16.183 |
 
-Each gain uses that CPU's compact build as its baseline. The six-CPU
-tables above use no profile training.
+Each gain uses that CPU’s compact build as its baseline. Compared with
+[commit 18](https://github.com/kargeor/miser16-cpu/commit/bec21e3b7055a0ee0ef52b9a24d3d403104de1d2),
+both guided images save **600 bytes**. CoreMark/MHz rose **0.14%** on
+Miser and **0.84%** with MUL. The CPU and ISA 1.0 are unchanged.
 
 See the [CoreMark guide](docs/coremark.md) for memory sizes, iterations,
 compiler flags, CRCs and source verification. CoreMark is a registered

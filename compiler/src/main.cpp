@@ -64,7 +64,7 @@ static void usage() {
        "  --no-a         the core has HAS_A = 0          --no-carry   HAS_CARRY = 0 (then no 32-bit math)\n"
        "  -I DIR  -D NAME[=VALUE]                        --run [N]    run on the built-in model (at most N cycles)\n"
        "  --compact      optimize across calls and share repeated code inside loops\n"
-       "  --beam N       search width (default 24, or 60 with --compact)\n"
+       "  --beam N       search width (default 24, or 64 with --compact)\n"
        "  --profile FILE, --write-profile FILE, --hot SHARE, --hot-opt N   see docs/user-guide.md, section Profiles\n"
        "  --max-bytes N  inline hot calls up to N code bytes with --compact --profile FILE\n"
        "  --byte-sizeof  char is 8 bits wide and sizeof counts bytes (one byte still fills a word)\n"
@@ -272,7 +272,7 @@ int main(int argc, char **argv) {
   if (files.empty()) usage();
   if (max_bytes && (!O.maxsw || profin.empty() || !O.outline || !O.opt))
     fatal("--max-bytes needs --compact --profile FILE with optimization and code sharing enabled");
-  if (O.maxsw && !explicit_beam) O.beam = 60;
+  if (O.maxsw && !explicit_beam) O.beam = 64;
   O.beam_final = O.beam * 3;
   if (O.pw < 9 || O.pw > 12) fatal("--pw must be 9 to 12"); if (O.aw < 9 || O.aw > 14) fatal("--aw must be 9 to 14 here (one literal must reach every address)");
   if (O.aw < std::max(O.spw, O.rpw) + 2) fatal("--aw is too small for the stacks");
@@ -375,12 +375,33 @@ int main(int argc, char **argv) {
     }
     if (any) optimize(f);
   };
+  auto needs_lowering = [](const Func &f) {
+    for (const Block &b : f.b) if (!b.dead) for (int v : b.ins) {
+      Op op = f.v[v].op;
+      if (op == O_MUL || op == O_SHL || op == O_SHR || op == O_SAR) return true;
+    }
+    return false;
+  };
   for (k = 0; k < work.size(); k++) {
     Func &f = *work[k]; if (f.is_asm) { refs(f); continue; }
     if (!done.count(&f)) { done.insert(&f); if (O.opt) { loopopt(f); inlinemul(f); } else { optimize(f); for (auto &i : f.v) if (i.op == O_ASSUME) i = Ins(); } lower(f); optimize(f);
-      for (int again = 0; again < 5; again++) { bool any = false; for (auto &b : f.b) if (!b.dead) for (int v : b.ins) { Op o = f.v[v].op; any |= o == O_MUL || o == O_SHL || o == O_SHR || o == O_SAR; } if (!any) break; lower(f); if (again < 4) optimize(f); } }
+      for (int again = 0; again < 5 && needs_lowering(f); again++) {
+        lower(f);
+        if (again < 4) optimize(f);
+      }
+    }
     if (O.dump) dump(f, stdout);
     refs(f);
+  }
+  if (O.maxsw && O.opt) {
+    compact_calls(work, ms->fn);
+    // Reoptimizing a caller can turn a multiplication into a shift again.
+    // Select instructions for any such operations before stack scheduling.
+    for (size_t j = 0; j < work.size(); ++j) {
+      Func &f = *work[j];
+      if (!f.is_asm && needs_lowering(f)) lower(f);
+      refs(f);
+    }
   }
   vector<Func *> cf; for (Func *f : work) if (!f->is_asm) cf.push_back(f);
   code.resize(cf.size()); vector<Func> keep; for (Func *f : cf) keep.push_back(*f);

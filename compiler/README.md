@@ -69,8 +69,8 @@ make -j4 WIDCC_ARCHIVE=/path/to/widcc.tar.gz
 make test
 ```
 
-The [feature tests](test/c) run six C programs under seven compiler configurations.
-They cover control flow, data layout, arithmetic, library calls, assembly functions and volatile accesses.
+The [feature tests](test/c) run seven C programs under eight compiler configurations.
+They cover control flow, data layout, arithmetic, library calls, assembly functions, volatile accesses and compact code generation.
 
 ## Licensing and redistribution
 

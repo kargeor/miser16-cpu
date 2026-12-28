@@ -8,7 +8,8 @@ static const AsmLib asmlib[] = {
   {"__shl", 2, 1, "l: dup jz z lit -1 + swap dup + swap jmp l z: drop.ret", true},
   {"__shr", 2, 1, "l: dup jz z lit -1 + swap u2/ swap jmp l z: drop.ret", true},
   {"__sar", 2, 1, "l: dup jz z lit -1 + swap 2/ swap jmp l z: drop.ret", true},
-  {"__mul", 2, 1, "n>r lit 0 swap l: dup jz z dup lit 1 and jz s swap r@ + swap s: u2/ r> dup + swap n>r jmp l z: rdrop drop.ret", true},
+  // Keep the multiplier on R and (multiplicand, sum) on D. +keep preserves the multiplicand.
+  {"__mul", 2, 1, "lit 0 n>r l: r@ 1 and jz s +keep s: swap dup + swap r> u2/ dup jz z swap n>r jmp l z: drop nip.ret", true},
   // ( n d -- r q ): 16 steps by falling through nested calls; r + bit is compared with d - r, so nothing overflows
   {"__udivmod", 2, 2, "lit __d ! drop lit 0 swap call a a: call b b: call c c: call e "
                       "e: dup + swap dup lit 0 +c n>r lit __d ld qr r@ - over over u< jz g drop r> + swap.ret "
@@ -17,7 +18,11 @@ static const AsmLib asmlib[] = {
   {"__umod", 2, 1, "call __udivmod drop.ret", true},
   {"__ltu32", 4, 1, "swap n>r n>r - r> r> -c dup -c 0<>.pop.ret", true},
   {"__lts32", 4, 1, "n>r over over xor jz e < nip.p exit e: drop drop r> u<.ret", true},
-  {"__inc32", 1, 0, "dup lit 1 + swap ld q lit 1 + swap ! drop ld q lit 0 +c swap ! drop exit", false},
+  // A nonvolatile increment touches the high word only if the low word wraps.
+  {"__inc32", 1, 0, "dupload q 1 + swap ! jz carry drop.ret carry: 1 + ld q 1 + swap ! drop exit", false},
+  // (address -- low high) and (high low address --), in ascending address order.
+  {"__readpair", 1, 2, "ld q swap 1 + @ exit", false},
+  {"__writepair", 3, 0, "!a 1 + ! drop exit", false},
   {"__copy", 3, 0, "over + swap a! swap n>r l: lda q swap !a lit 1 + jna l rdrop drop.ret", false},
   {nullptr, 0, 0, nullptr, false}
 };

@@ -102,7 +102,7 @@ The FPGA examples leave this optional counter disabled.
 | `--compact` | With `-O1`, share repeated sequences even inside loops. Fold read-only globals, constant arguments and unused returns when the compiler can see all uses. This can trade speed for a smaller program. |
 | `--max-bytes N` | With `--compact --profile FILE`, spend spare instruction bytes on the most frequently executed shared code. The limit excludes data RAM. |
 | `-O2` | fast code: more inlining, loops turned around, nothing shared. If the code then does not fit in `PW`, the parts that run least are shared until it does |
-| `--beam N` | Search width of the code generator. The default is 24, or 60 with `--compact`. A wider search can take longer to compile. An explicit width overrides either default. |
+| `--beam N` | Search width of the code generator. The default is 24, or 64 with `--compact`. A wider search can take longer to compile. An explicit width overrides either default. |
 | `-I DIR`, `-D NAME[=VALUE]` | as usual |
 | `--run [N]` | run on the model, at most N cycles (default 100 million). Prints UART output, cycles and `T`, the return value of main |
 | `-v` | words and stack items per function |
@@ -187,12 +187,12 @@ for size, and the linker shares code in the least used places until the program 
 
 For a compact build, first run a representative input on the simulator.
 The profile records how often each instruction executed. Give the linker
-a byte limit on the second pass. For example, a limit of 5,998 bytes
-allows up to 2,999 instruction words.
+a byte limit on the second pass. For example, a limit of 5,398 bytes
+allows up to 2,699 instruction words.
 
 ```sh
 ./miser16cc big.c -O1 --compact --pw 12 --aw 12 -o train --run --write-profile big.prof
-./miser16cc big.c -O1 --compact --pw 12 --aw 12 -o big --profile big.prof --max-bytes 5998
+./miser16cc big.c -O1 --compact --pw 12 --aw 12 -o big --profile big.prof --max-bytes 5398
 ```
 
 The linker starts with the same compact program. It ranks calls to
@@ -210,6 +210,11 @@ Measure the result on a separate input whenever possible.
 ## Writing small code
 
 Try `-O1 --compact` and compare the code size and cycle count with `-O1`.
+Compact builds can share loop bodies across functions, eliminate unused
+arguments and combine consecutive word accesses. The compiler can also
+replace switch branches with tables of constants in data RAM. Check
+the reported data usage when RAM is tight.
+
 After assigning RAM addresses, the linker can share instructions that
 access different local variables at the same address in separate functions.
 When two choices save the same number of words, it favors the one with

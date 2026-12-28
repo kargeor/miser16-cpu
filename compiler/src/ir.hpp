@@ -122,6 +122,9 @@ extern Module M;
 // lib.cpp: a call to the runtime library
 Sym *libsym(const char *name);
 
+// compact.cpp
+void compact_calls(const vector<Func *> &work, Func *entry);
+
 // opt.cpp
 void optimize(Func &f);
 void lower(Func &f);

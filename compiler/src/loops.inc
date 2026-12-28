@@ -137,8 +137,16 @@ struct Loops : Opt {
   bool once() {
     analyze(); bool any = false;
     for (int h : inner) {
-      L &l = loops[h]; if (l.latch < 0 || f.b[h].preds.size() != 2) continue; int kl = pidx(h, l.latch); map<int, int> m;
-      for (int v : f.b[h].phis) if (f.v[v].op == O_PHI) { int a = f.v[v].a[1 - kl]; if (isk(a)) m[v] = a; }
+      L &l = loops[h]; if (l.latch < 0 || f.b[h].preds.size() < 2) continue; int kl = pidx(h, l.latch); map<int, int> m;
+      // Multiple entry edges are fine if they all supply the same initial value.
+      for (int v : f.b[h].phis) if (f.v[v].op == O_PHI) {
+        const auto &args = f.v[v].a;
+        int a = args[kl ? 0 : 1];
+        if (!isk(a)) continue;
+        bool same = true;
+        for (int j = 0; j < (int)args.size(); ++j) if (j != kl && args[j] != a) same = false;
+        if (same) m[v] = a;
+      }
       Term &t = f.b[l.latch].term; if (t.k != T_BR || (t.t != h && t.f != h)) continue;
       int c = evalk(t.c, m); if (c < 0 || (c ? t.t : t.f) == h) continue;
       int e = c ? t.t : t.f; removeEdge(l.latch, h); t.k = T_JMP; t.t = e; t.f = -1; t.c = -1; changed = true; return true;
@@ -290,7 +298,9 @@ struct Loops : Opt {
     analyze(); count();
     for (int h : inner) {
       L &l = loops[h]; if (l.latch < 0 || f.b[h].preds.size() != 2 || !preheader(l)) continue;
-      int kp = pidx(h, l.pre), kl = pidx(h, l.latch); vector<int> ph; for (int v : f.b[h].phis) if (f.v[v].op == O_PHI) ph.push_back(v);
+      int kp = pidx(h, l.pre), kl = pidx(h, l.latch);
+      if (kp < 0 || kl < 0 || kp == kl) continue;
+      vector<int> ph; for (int v : f.b[h].phis) if (f.v[v].op == O_PHI) ph.push_back(v);
       for (int p : ph) {
         int nx = f.v[p].a[kl], init = f.v[p].a[kp]; if (f.v[nx].op != O_ADD || carryused[nx] || !l.body.count(f.v[nx].blk)) continue;
         int step = f.v[nx].a[0] == p ? f.v[nx].a[1] : f.v[nx].a[1] == p ? f.v[nx].a[0] : -1; if (step < 0 || step == p || !inv(l, step)) continue;
@@ -306,6 +316,23 @@ struct Loops : Opt {
             if (!load || !only) continue;
             int end = emit(l.pre, O_ADD, {f.v[p2].a[kp], post ? emit(l.pre, O_ADD, {init, K(1)}) : init}); int t = f.add(l.latch, O_XOR, {n2, end}); f.b[l.latch].term.c = t;
             rewrite(); changed = true; return true;
+          }
+        }
+        // A zero-based counter used only for i != end can instead count
+        // down from end. The header still runs first, so zero trips stay zero.
+        const Term &header = f.b[h].term;
+        if (O.maxsw && header.k == T_BR && l.body.count(header.t) &&
+            !l.body.count(header.f) && sk && kv(step) == 1 && isk(init) && kv(init) == 0 &&
+            nuse[p] == 2 && nuse[nx] == 1 && nuse[header.c] == 1) {
+          const Ins &cmp = f.v[header.c];
+          if (cmp.op == O_XOR && (cmp.a[0] == p || cmp.a[1] == p)) {
+            int end = cmp.a[cmp.a[0] == p ? 1 : 0];
+            if (inv(l, end)) {
+              f.v[p].a[kp] = end;
+              f.v[nx].a = {p, K(-1)};
+              f.b[h].term.c = p;
+              rewrite(); changed = true; return true;
+            }
           }
         }
         // users of the counter

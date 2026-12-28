@@ -23,7 +23,7 @@ run_program() {
 
 failed=0
 runs=0
-for program in control data arith library asmfn volatile; do
+for program in control data arith library asmfn volatile compact; do
   # The volatile test writes three UART bytes without a trailing newline.
   prefix=''
   if [ "$program" = volatile ]; then prefix=abb; fi
@@ -31,7 +31,7 @@ for program in control data arith library asmfn volatile; do
   if [ "$program" = library ]; then
     printf '%s\n' '-32768 65535 beef z str -2147483647 4294967295 deadbeef%ok' > "$temp/expected"
   fi
-  for options in -O0 -O1 -O2 "-O1 --mul" "-O2 --mul" "-O1 --compact" "-O2 --no-a"; do
+  for options in -O0 -O1 -O2 "-O1 --mul" "-O2 --mul" "-O1 --compact" "-O1 --compact --mul" "-O2 --no-a"; do
     runs=$((runs + 1))
     # Split the fixed options into separate arguments.
     if ! run_program "$program.c" --pw 12 --aw 12 $options; then

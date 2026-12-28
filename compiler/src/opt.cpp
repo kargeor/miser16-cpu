@@ -155,6 +155,21 @@ struct Opt {
       break;
     case O_AND:
       if (k0 && k1) return K(x & y);
+      // Two inclusive signed bounds become one unsigned comparison. The
+      // subtraction wraps in one word, including intervals crossing zero.
+      if (f.v[a].op == O_EQZ && f.v[b].op == O_EQZ) {
+        for (int side : {a, b}) {
+          const Ins &lower = f.v[f.v[side].a[0]];
+          const Ins &upper = f.v[f.v[side == a ? b : a].a[0]];
+          if (lower.op != O_LTS || upper.op != O_LTS || lower.a[0] != upper.a[1] ||
+              !isk(lower.a[1]) || !isk(upper.a[0])) continue;
+          int low = sx16(kv(lower.a[1])), high = sx16(kv(upper.a[0]));
+          if (high < low) return K(0);
+          if (high - low == 65535) return K(1);
+          int offset = mk(O_ADD, {lower.a[0], K(-low)});
+          return two2(v, O_LTU, offset, K(high - low + 1));
+        }
+      }
       if (k1 && y == 0) return b;
       if (k1 && (bits(a) & ~y) == 0) return a;
       if (a == b) return a;
@@ -459,6 +474,272 @@ struct Opt {
   }
   bool nophi(int b) { for (int v : f.b[b].phis) if (f.v[v].op == O_PHI) return false; return true; }
 
+  // In a switch whose arms only select constants, replace each
+  // selected word with a read from a small data table. Duplicate cases
+  // may share a chain of empty blocks. Reject cycles or outside entries.
+  bool constant_switch() {
+    for (int b = 0; b < (int)f.b.size(); ++b) {
+      Term &t = f.b[b].term;
+      if (f.b[b].dead || t.k != T_TABLE || t.tbl.empty() || t.tbl.size() > 16) continue;
+      set<int> arms;
+      vector<int> p;
+      int to = -1;
+      bool ok = true;
+      for (int x : t.tbl) {
+        int from = b;
+        int guard = 0;
+        while (x != b && f.b[x].term.k == T_JMP && f.b[x].ins.empty() && nophi(x)) {
+          if (++guard > (int)f.b.size()) return false;
+          arms.insert(x);
+          from = x;
+          x = f.b[x].term.t;
+        }
+        if (to < 0) to = x;
+        if (to != x || x == b) {
+          ok = false;
+          break;
+        }
+        auto &pr = f.b[to].preds;
+        auto edge = std::find(pr.begin(), pr.end(), from);
+        if (edge == pr.end()) {
+          ok = false;
+          break;
+        }
+        p.push_back(edge - pr.begin());
+      }
+      if (!ok || to <= 0 || nophi(to)) continue;
+      arms.insert(to);
+      for (int x : arms)
+        for (int a : f.b[x].preds)
+          if (a != b && (!arms.count(a) || a == to)) ok = false;
+      if (!ok) continue;
+      for (int v : f.b[to].phis)
+        if (f.v[v].op == O_PHI)
+          for (int a : f.v[v].a)
+            if (!isk(a) && (f.v[a].op != O_GADDR || f.v[a].sym->owner)) ok = false;
+      if (!ok || f.b[to].phis.size() > 2) continue;
+      for (int v : f.b[to].phis)
+        if (f.v[v].op == O_PHI) {
+          Sym *data = M.fresh(".switch");
+          data->defined = true;
+          data->size = t.tbl.size();
+          for (int index : p) {
+            auto &item = f.v[f.v[v].a[index]];
+            data->init.push_back(InitWord{(uint16_t)item.imm, item.sym});
+          }
+          int addr = f.add(b, O_ADD, {t.c, mkleaf(O_GADDR, 0, data)});
+          int result = f.add(b, O_LOAD, {addr});
+          replace(v, result);
+          f.v[v].op = O_NOP;
+          f.v[v].a.clear();
+        }
+      t.k = T_JMP;
+      t.c = -1;
+      t.t = to;
+      t.tbl.clear();
+      f.b[to].preds = {b};
+      for (int arm : arms)
+        if (arm != to) {
+          f.b[arm].dead = true;
+          f.b[arm].term = Term();
+          f.b[arm].preds.clear();
+        }
+      changed = true;
+      rewrite();
+      return true;
+    }
+    return false;
+  }
+
+  // If each incoming block ends with the same operation, compute it
+  // once at the join. Only the differing operands still need phis.
+  // Keep carry pairs and multiword calls in their original blocks.
+  bool sink_common_tail() {
+    count();
+    for (int b = 0; b < (int)f.b.size(); b++) {
+      Block &join = f.b[b];
+      const auto &pred = join.preds;
+      if (join.dead || pred.size() < 3 || set<int>(pred.begin(), pred.end()).size() != pred.size()) continue;
+      auto arm = [&](int q) { return q != b && f.b[q].term.k == T_JMP && !f.b[q].ins.empty(); };
+      if (!std::all_of(pred.begin(), pred.end(), arm)) continue;
+      for (int v : join.phis) {
+        const Ins &phi = f.v[v];
+        if (phi.op != O_PHI || phi.a.size() != pred.size()) continue;
+        int first = phi.a[0];
+        Ins common = f.v[first];
+        if (common.op == O_PARAM || common.op == O_PHI || !is_pure(common) || common.vol || common.a.empty() ||
+            common.op == O_RES || common.op == O_ADDC || common.op == O_SUBC ||
+            (common.op == O_CALL && common.imm != 1))
+          continue;
+        bool ok = true;
+        for (size_t j = 0; j < pred.size(); ++j) {
+          int id = phi.a[j];
+          auto &i = f.v[id];
+          if (i.op != common.op || i.imm != common.imm || i.sym != common.sym || i.vol ||
+              i.pure != common.pure || i.a.size() != common.a.size() || f.b[pred[j]].ins.back() != id ||
+              nuse[id] != 1 || carryused[id]) {
+            ok = false;
+            break;
+          }
+          if (i.tc != common.tc) common.tc = 0;
+        }
+        if (!ok) continue;
+        vector<int> args;
+        for (size_t j = 0; j < common.a.size(); ++j) {
+          vector<int> values;
+          for (int id : phi.a) values.push_back(f.v[id].a[j]);
+          if (std::all_of(values.begin(), values.end(), [&](int x) { return x == values[0]; }))
+            args.push_back(values[0]);
+          else
+            args.push_back(f.add(b, O_PHI, values));
+        }
+        for (int q : pred) {
+          auto &seq = f.b[q].ins;
+          f.v[seq.back()] = Ins();
+          seq.pop_back();
+        }
+        f.v[v] = common;
+        f.v[v].blk = b;
+        f.v[v].a = std::move(args);
+        join.ins.insert(join.ins.begin(), v);
+        join.phis.erase(std::find(join.phis.begin(), join.phis.end(), v));
+        changed = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Two loop counters can describe the same recurrence. Compare
+  // their starting values and updates together, following a pair of
+  // phis only once. Each pair must advance at the same loop header.
+  bool same_value(int a, int b, set<pair<int, int>> &seen, int depth = 0) {
+    if (a == b) return true;
+    if (depth > 24 || seen.size() > 64) return false;
+    const Ins &x = f.v[a], &y = f.v[b];
+    if (x.op != y.op || x.a.size() != y.a.size() || x.imm != y.imm || x.sym != y.sym || x.a.empty())
+      return false;
+    if (x.op == O_PHI) {
+      if (x.blk != y.blk) return false;
+    } else if (!is_pure(x) || !is_pure(y) || x.op == O_LOAD || x.op == O_RES)
+      return false;
+    if (!seen.insert({a, b}).second) return true;
+    for (size_t k = 0; k < x.a.size(); ++k)
+      if (!same_value(x.a[k], y.a[k], seen, depth + 1)) return false;
+    return true;
+  }
+
+  bool equivalent() {
+    for (const Block &bl : f.b)
+      if (!bl.dead)
+        for (int v : bl.phis)
+          if (f.v[v].op == O_PHI) {
+            for (int w : bl.phis)
+              if (w < v && f.v[w].op == O_PHI) {
+                set<pair<int, int>> seen;
+                if (same_value(v, w, seen)) {
+                  replace(v, w);
+                  f.v[v].op = O_NOP;
+                  f.v[v].a.clear();
+                  rewrite();
+                  return true;
+                }
+              }
+          }
+    return false;
+  }
+
+  // Sparse chains of comparisons that select an argument and call
+  // the same routine can use a short sequential lookup in compact code.
+  bool sparse() {
+    count();
+    for (int start = 0; start < (int)f.b.size(); ++start) {
+      if (f.b[start].depth || f.b[start].dead) continue;
+      int b = start, key = -1, join = -1, previous = -1;
+      Ins call;
+      vector<int> matches, values, cases;
+      while (matches.size() < 32) {
+        const Block &B = f.b[b];
+        const Term &t = B.term;
+        if (t.k != T_BR || t.f == start || t.t == start || t.f == b || t.f == t.t || t.t == b) break;
+        if (previous != -1 &&
+            (B.ins.size() != 1 || B.ins.front() != t.c || !nophi(b) || B.preds != vector<int>{previous}))
+          break;
+        const Ins &x = f.v[t.c];
+        if (x.op != O_XOR || !isk(x.a[1]) || nuse[t.c] != 1 || (key >= 0 && key != x.a[0])) break;
+        const Block &arm = f.b[t.f];
+        if (arm.preds != vector<int>{b} || !nophi(t.f) || arm.ins.size() != 1 || arm.term.k != T_JMP ||
+            (join >= 0 && arm.term.t != join))
+          break;
+        const Ins &fn = f.v[arm.ins[0]];
+        if (fn.op != O_CALL || fn.pure || fn.imm || fn.a.empty() || nuse[arm.ins[0]] ||
+            (f.v[fn.a[0]].op != O_GADDR || f.v[fn.a[0]].sym->owner))
+          break;
+        if (key >= 0 && (call.sym != fn.sym || call.a.size() != fn.a.size() ||
+                         !std::equal(call.a.begin() + 1, call.a.end(), fn.a.begin() + 1)))
+          break;
+        key = x.a[0];
+        join = arm.term.t;
+        call = fn;
+        matches.push_back(x.a[1]);
+        values.push_back(fn.a[0]);
+        cases.push_back(t.f);
+        previous = b;
+        b = t.t;
+      }
+      int n = cases.size();
+      if (n < 4 || b == join || join == start || join == 0 || b == 0) continue;
+      auto &pr = f.b[join].preds;
+      if ((int)pr.size() != n) continue;
+      bool ok = true;
+      for (int v : f.b[join].phis)
+        if (f.v[v].op == O_PHI) {
+          for (int i = 0; i < n; ++i) {
+            int j = std::find(pr.begin(), pr.end(), cases[i]) - pr.begin();
+            if (j >= n || !isk(f.v[v].a[j]) || kv(f.v[v].a[j]) != i) ok = false;
+          }
+        }
+      if (!ok) continue;
+      // The in-order search stops at the first match, preserving priority.
+      int h = f.b.size(), l = h + 1, done = h + 2;
+      f.b.resize(h + 3);
+      auto &end = f.b[b].preds;
+      std::replace(end.begin(), end.end(), previous, l);
+      f.b[start].term = Term();
+      f.b[start].term.k = T_JMP;
+      f.b[start].term.t = h;
+      f.b[h].preds = {start, l};
+      // Both the key and the selected argument are ordinary data.
+      int idx = f.add(h, O_PHI, {K(0), K(0)});
+      auto lookup = [&](int blk, vector<int> &items) {
+        Sym *data = M.fresh(".cases");
+        data->defined = true;
+        data->size = items.size();
+        for (int id : items) data->init.push_back(InitWord{(uint16_t)f.v[id].imm, f.v[id].sym});
+        int addr = f.add(blk, O_ADD, {idx, mkleaf(O_GADDR, 0, data)});
+        return f.add(blk, O_LOAD, {addr});
+      };
+      int cmp = f.add(h, O_XOR, {key, lookup(h, matches)});
+      f.b[h].term = {T_BR, cmp, l, done};
+      int next = f.add(l, O_ADD, {idx, K(1)});
+      f.v[idx].a[1] = next;
+      f.b[l].preds = {h};
+      f.b[l].term = {T_BR, f.add(l, O_XOR, {next, K(n)}), h, b};
+      f.b[done].preds = {h};
+      call.a[0] = lookup(done, values);
+      f.add(done, O_CALL, call.a, 0, call.sym);
+      f.b[done].term = {T_JMP, -1, join, -1};
+      // Any live phis here select the ascending case number.
+      f.b[join].preds = {done};
+      for (int v : f.b[join].phis)
+        if (f.v[v].op == O_PHI) f.v[v].a = {idx};
+      changed = true;
+      rewrite();
+      return true;
+    }
+    return false;
+  }
+
   void dce() {
     vector<char> live(f.v.size(), 0); vector<int> wl;
     auto mark = [&](int v) { if (!live[v]) { live[v] = 1; wl.push_back(v); } };
@@ -609,7 +890,9 @@ void optimize(Func &f) {
   for (int round = 0; round < 30; round++) {
     o.changed = false;
     o.peep(); o.dce(); o.cfg(); set_depths(f); o.cse(); o.dce();
-    if (!o.changed) break;
+    if (o.changed) continue;
+    if (!O.maxsw || !O.opt) break;
+    if (!o.sparse() && !o.equivalent() && !o.constant_switch() && !o.sink_common_tail()) break;
   }
   set_depths(f);
 }
@@ -625,17 +908,66 @@ static void incmem(Func &f) {
     size_t j = k + 1; while (j < b.ins.size() && !(f.v[b.ins[j]].op == O_STORE)) j++; if (j >= b.ins.size()) continue;
     int s2 = b.ins[j], a1 = f.v[s2].a[0], y = f.v[s2].a[1]; if (f.v[s2].vol || f.v[y].op != O_ADDC || f.v[y].a[2] != x || !isk(f.v[y].a[1], 0) || n[y] != 1 || !next(a, a1)) continue;
     int h = f.v[y].a[0]; if (f.v[h].op != O_LOAD || f.v[h].vol || f.v[h].a[0] != a1 || n[h] != 1) continue;
-    // nothing else may touch memory from the first load on
-    size_t p = std::min(std::find(b.ins.begin(), b.ins.end(), l), std::find(b.ins.begin(), b.ins.end(), h)) - b.ins.begin(); bool ok = true;
-    for (size_t q = p; q <= j; q++) { int v = b.ins[q]; Op o = f.v[v].op; if (v != l && v != h && v != s1 && v != s2 && (o == O_STORE || o == O_ICALL || (o == O_CALL && !f.v[v].pure))) ok = false; }
+    // Both reads must precede the stores in this block. A predecessor
+    // may have changed memory after evaluating the original value.
+    auto stop = b.ins.begin() + k;
+    auto low = std::find(b.ins.begin(), stop, l), high = std::find(b.ins.begin(), stop, h);
+    if (low == stop || high == stop) continue;
+    bool ok = true;
+    for (auto it = std::min(low, high); it != b.ins.begin() + j; ++it) {
+      if (*it == l || *it == h || *it == s1) continue;
+      const Ins &i = f.v[*it];
+      if (!is_pure(i) || (it > stop && i.op == O_LOAD)) ok = false;
+    }
     if (!ok) continue;
     Ins c; c.op = O_CALL; c.a = {a}; c.imm = 0; c.sym = libsym("__inc32"); c.blk = f.v[s1].blk; f.v[s1] = c; for (int v : {l, h, x, y, s2}) { f.v[v].op = O_NOP; f.v[v].a.clear(); }
+  }
+}
+
+// Pair adjacent accesses of matching volatility in compact code.
+// The helpers access the same addresses, low word first. Keep the call
+// impure so no read or write can move across it. Only the address add
+// may intervene, and both calls consume their arguments before memory.
+static void pairmem(Func &f) {
+  for (Block &b : f.b) if (!b.dead) for (size_t i = 0; i + 1 < b.ins.size(); ++i) {
+    int first = b.ins[i];
+    Ins &low = f.v[first];
+    bool load = low.op == O_LOAD;
+    if (!load && low.op != O_STORE) continue;
+    size_t j = i + 1;
+    if (f.v[b.ins[j]].op == O_ADD) ++j;
+    if (j == b.ins.size()) continue;
+    Ins &high = f.v[b.ins[j]];
+    if (high.op != low.op || high.vol != low.vol) continue;
+    int address = low.a[0];
+    const Ins &base = f.v[address], &next = f.v[high.a[0]];
+    bool adjacent = base.op == O_GADDR && next.op == O_GADDR &&
+                    base.sym == next.sym && next.imm == base.imm + 1;
+    if (base.op == O_ADD && next.op == O_ADD && base.a[0] == next.a[0]) {
+      const Ins &x = f.v[base.a[1]], &y = f.v[next.a[1]];
+      adjacent = x.op == O_CONST && y.op == O_CONST && y.imm == x.imm + 1;
+    }
+    if (!adjacent && !(next.op == O_ADD && next.a[0] == address &&
+                       f.v[next.a[1]].op == O_CONST && f.v[next.a[1]].imm == 1)) continue;
+    if (j > i + 1 && b.ins[i + 1] != high.a[0]) continue;
+    if (load) {
+      low = Ins{O_CALL, {address}, 2, libsym("__readpair"), low.vol, false, 0, low.blk};
+      high = Ins{O_RES, {first}, 1, nullptr, false, false, 0, high.blk};
+      // Keep the second result next to its producer even if the address
+      // calculation remains live for another operation.
+      if (j > i + 1) std::swap(b.ins[i + 1], b.ins[j]);
+    } else {
+      high = Ins{O_CALL, {high.a[1], low.a[1], address}, 0, libsym("__writepair"), low.vol, false, 0, high.blk};
+      low = Ins();
+    }
+    i = j;
   }
 }
 
 // Shifts and multiplications become what the core has.
 void lower(Func &f) {
   if (f.opt < 2) incmem(f);
+  if (O.maxsw && O.opt) pairmem(f);
   for (size_t b = 0; b < f.b.size(); b++) {
     if (f.b[b].dead) continue;
     vector<int> old; old.swap(f.b[b].ins); vector<int> &out = f.b[b].ins;
@@ -655,6 +987,8 @@ void lower(Func &f) {
         if (O.mul && left && k >= 2) { put(O_MULLO, {a, K(1 << k)}); continue; }
         if (O.mul && i.op == O_SHR && k >= 3) { put(O_MULHI, {a, K(1 << (16 - k))}); continue; }
         int lim = left ? (hot ? 4 : 2) : (hot ? 6 : 3);
+        // All constant shift counts can share the same fall-through ladder.
+        if (O.maxsw) lim = 1;
         if (f.opt >= 2) lim = left ? 8 : 15;
         if (i.op == O_SHR && k == 15) { put(O_LTS, {a, K(0)}); continue; }
         if (k > lim) { char n[16]; snprintf(n, sizeof n, "%s%d", left ? "__shl" : i.op == O_SHR ? "__shr" : "__sar", k); lib(n, {a}); continue; }

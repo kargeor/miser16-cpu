@@ -686,11 +686,12 @@ static CFunc codegen1(Func &f, int thr, int cut, double *probe) {
       }
       hot = now;
     }
-    // the order of the stack items where paths join, hottest joins first
+    // Try more stack layouts in compact mode, including joins outside loops.
+    // Better alignment avoids spills and exposes repeated instruction sequences.
     if (O.opt) {
-      vector<int> js; for (size_t b = 0; b < f.b.size(); b++) if (!f.b[b].dead && !g.edge[b] && f.b[b].preds.size() > 1 && (f.b[b].depth > 0 || f.lambda >= 0.5)) js.push_back((int)b);
+      vector<int> js; for (size_t b = 0; b < f.b.size(); b++) if (!f.b[b].dead && !g.edge[b] && f.b[b].preds.size() > 1 && (f.b[b].depth > 0 || f.lambda >= 0.5 || O.maxsw)) js.push_back((int)b);
       std::stable_sort(js.begin(), js.end(), [&](int x, int y) { double p = g.freq(x) * (g.loops.count(x) ? 2 : 1), q = g.freq(y) * (g.loops.count(y) ? 2 : 1); return p > q; });
-      bool hotf = f.lambda >= 0.5; int total = hotf ? 400 : 30;
+      bool hotf = f.lambda >= 0.5 || O.maxsw; int total = hotf ? 400 : 30;
       for (int sweep = 0; sweep < (hotf ? 2 : 1); sweep++) for (int h : js) {
         int left = std::min(total, hotf ? 60 : 8); if (left <= 0) break; if (h >= (int)curlay.size() || !curlay[h].set) continue;
         auto tryl = [&](const Lay &L) { left--; total--; Config c = best; c.force[h] = L; return consider(c); };

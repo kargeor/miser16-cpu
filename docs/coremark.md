@@ -87,7 +87,9 @@ Code size is twice the number of Miser instruction words or the byte
 length of RV32 `.text`, including linked startup and helpers. It excludes
 image padding, read-only data, writable data and stacks. Each profile
 uses identical flags for both seed sets apart from the seed selection.
-The six-CPU comparison runs without profile training.
+The six-CPU comparison runs without profile training. In both compact
+Miser images, the compiler stores 26 words of switch constants in data RAM.
+The four tables appear as `.switch` and `.cases` in the program listing.
 
 ## Profile-guided inlining experiment
 
@@ -102,10 +104,20 @@ two reports for seven days. Training profiles stay in the build directory.
 
 For each CPU the compiler trains on the 2K validation input. The second
 pass uses those counts with [profile-guided inlining](../compiler/docs/user-guide.md#profile-guided-inlining-with-a-code-limit)
-and a **5,998-byte** code limit. The runner checks that both seed sets use
+and a **5,398-byte** code limit. The runner checks that both seed sets use
 the same guided instructions. It compares the simulator and RTL output,
 elapsed clocks and checksums on both inputs. Only the separate 2K
 performance input contributes to the reported CoreMark/MHz.
+
+Both compact and guided builds must fit in 2,699 instruction words, one
+word below the 5,400-byte RV32IC executable. The [runner](../bench/coremark.py)
+also checks performance against commit `bec21e3` using unrounded cycle
+counts. The limits apply to the same iteration counts and seed sets.
+
+| CPU | Iterations | Compact cycle limit | Guided cycle limit |
+|---|---:|---:|---:|
+| Miser | 4 | 12,873,970 | 11,358,196 |
+| Miser + MUL | 8 | 14,353,859 | 12,463,235 |
 
 ## Checks and scoring
 

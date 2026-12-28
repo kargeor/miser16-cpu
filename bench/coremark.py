@@ -30,7 +30,11 @@ INPUTS = {
 TARGETS = {"rv32i": ("SERV", "QERV"), "rv32ic": ("SERV_C", "QERV_C"),
            "miser": ("Miser",), "mul": ("MiserMul",)}
 PROFILES = ("standard", "size")
-GUIDED_LIMIT = 5998  # Last whole instruction below 6,000 code bytes.
+GUIDED_LIMIT = 5398  # Last whole instruction below the 5,400-byte RV32IC image.
+# Performance-seed ticks at commit bec21e3, for 4 and 8 iterations respectively.
+# Compare integers so rounding the published rates cannot mask a regression.
+MAX_TICKS = {"size": {"Miser": 12_873_970, "MiserMul": 14_353_859},
+             "guided": {"Miser": 11_358_196, "MiserMul": 12_463_235}}
 # Expected 2K seed, list, matrix and state checksums, then the final
 # accumulator for four or eight iterations, verified on both ISAs.
 CHECKS = {
@@ -218,7 +222,12 @@ def measure(guided=False):
         for (profile, target, cpu, mode), result in zip(runs, results):
             by_cpu = report["profiles"].setdefault(profile, {})
             by_cpu.setdefault(cpu, {})[mode] = result
-    for rows in report["profiles"].values():
+    for profile, rows in report["profiles"].items():
+        if profile in MAX_TICKS:
+            for cpu, limit in MAX_TICKS[profile].items():
+                perf = rows[cpu]["performance"]
+                if perf["code_bytes"] > GUIDED_LIMIT or perf["ticks"] > limit:
+                    sys.exit(f"{profile} {cpu} exceeded {GUIDED_LIMIT} bytes or {limit} ticks")
         for row in rows.values():
             perf = row["performance"]
             rate = perf["iterations"] * 1_000_000 / perf["ticks"]
