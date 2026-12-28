@@ -1,10 +1,12 @@
 // MachXO2 comparison harness. Load 512 halfwords of code while rst is high.
 // Each CPU has 1 KiB of instruction RAM, 1 KiB of data RAM and a 16-bit output.
 // KIND = 0 for Miser, 1 for SERV or 4 for QERV. MUL applies only to Miser.
+// COMPRESSED enables the RV32IC decoder and handles cross-word fetches.
 `default_nettype none
 module compare #(
-  parameter KIND = 0,
-  parameter MUL  = 0
+  parameter KIND       = 0,
+  parameter MUL        = 0,
+  parameter COMPRESSED = 0
 ) (
   input  wire        clk,
   input  wire        rst,
@@ -48,7 +50,8 @@ module compare #(
       serv_rf_top #(
         .WITH_CSR  (0),
         .W         (KIND),
-        .COMPRESSED(0),
+        .COMPRESSED(COMPRESSED),
+        .ALIGN     (COMPRESSED),
         .MDU       (0)
       ) cpu (
         .clk         (clk),

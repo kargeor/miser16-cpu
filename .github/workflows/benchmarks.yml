@@ -15,9 +15,21 @@ concurrency:
 
 jobs:
   compare:
-    name: Miser vs SERV and QERV
+    name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - title: FPGA resources, timing and C workloads
+            target: compare-ci
+            reports: build/compare/ci
+            artifact: cpu-benchmarks
+          - title: CoreMark on six RTL configurations
+            target: coremark
+            reports: build/cm
+            artifact: coremark-results
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,11 +38,14 @@ jobs:
       - name: Verify external inputs stay outside the repository
         run: |
           git check-ignore -q build/serv/rtl/serv_top.v
+          git check-ignore -q build/eembc-coremark/core_main.c
           git check-ignore -q compiler/fe/parse.c
           unexpected=$(git --icase-pathspecs ls-files -- build/ compiler/fe/ compiler/build/ \
             compiler/miser16cc 'compiler/widcc*.tar.gz' .gitmodules \
             ':(glob)**/serv/**' ':(glob)**/qerv/**' ':(glob)**/coremark/**' \
-            ':(glob)**/serv_*.v' ':(glob)**/qerv_*.v')
+            ':(glob)**/serv_*.v' ':(glob)**/qerv_*.v' ':(glob)**/coremark.h' \
+            ':(glob)**/core_main.c' ':(glob)**/core_list_join.c' ':(glob)**/core_matrix.c' \
+            ':(glob)**/core_state.c' ':(glob)**/core_util.c')
           if git ls-files --stage | grep '^160000 '; then
             echo "Keep external checkouts outside the index."
             exit 1
@@ -41,12 +56,19 @@ jobs:
           fi
 
       - name: Install Icarus Verilog and the pinned FPGA tools
+        if: matrix.target == 'compare-ci'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog python3-venv
           python3 -m venv "$RUNNER_TEMP/bench"
           "$RUNNER_TEMP/bench/bin/python" -m pip install --only-binary=:all: -r fpga/machxo2/requirements.txt
           echo "$RUNNER_TEMP/bench/bin" >> "$GITHUB_PATH"
+
+      - name: Install Verilator for CoreMark
+        if: matrix.target == 'coremark'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends verilator
 
       - name: Verify and unpack xPack RISC-V GCC 15.2.0
         working-directory: ${{ runner.temp }}
@@ -59,23 +81,23 @@ jobs:
           tar -xzf "$archive" --strip-components=1 -C rv32
           echo "$RUNNER_TEMP/rv32/bin" >> "$GITHUB_PATH"
 
-      - name: Compare four MachXO2 mappings, Artix-7 synthesis and three C workloads
+      - name: Run ${{ matrix.target }}
         env:
           JOBS: "3"
           RVCC: riscv-none-elf-
-        run: make compare-ci
+        run: make ${{ matrix.target }}
 
       - name: Show the comparisons and regression checks
-        if: ${{ !cancelled() && hashFiles('build/compare/ci/summary.md') != '' }}
-        run: cat build/compare/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ !cancelled() && hashFiles(format('{0}/summary.md', matrix.reports)) != '' }}
+        run: cat "${{ matrix.reports }}/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save just the benchmark reports
-        if: ${{ !cancelled() && hashFiles('build/compare/ci/results.json') != '' }}
+        if: ${{ !cancelled() && hashFiles(format('{0}/results.json', matrix.reports)) != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cpu-benchmarks
+          name: ${{ matrix.artifact }}
           retention-days: 7
           if-no-files-found: error
           path: |
-            build/compare/ci/summary.md
-            build/compare/ci/results.json
+            ${{ matrix.reports }}/summary.md
+            ${{ matrix.reports }}/results.json

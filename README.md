@@ -422,105 +422,176 @@ its own pin assignments and I/O constraints.
 
 [![Benchmark status](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml/badge.svg?branch=main)](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
 
-[Open a benchmark run](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
-to see the latest comparison or download **cpu-benchmarks** for the Markdown
-and JSON reports. GitHub Actions runs the suite on pushes to `main`, pull
-requests and manual runs. Reports are available for seven days.
+The default Miser system uses **8.0% fewer LUT4s on MachXO2** and
+**18.0% fewer synthesized LUTs on Artix-7** than SERV. On the standard
+CoreMark® build, Miser completes **14.47× as many iterations per clock**.
+The smallest CoreMark executable comes from SERV + C and QERV + C with
+GCC `-Os`.
 
-Each run checks **120 MachXO2 routes**, synthesizes all three CPUs for
-Artix-7 and runs **nine C simulations**. It fails if Miser exceeds the
-[LUT, packed-site or cycle limits](bench/ci.py) measured at commit `1626380`.
-Use [`make compare-ci`](docs/machxo2.md#automated-benchmarks) to repeat the
-suite locally. Artix-7 placement and routing still use the local Docker setup.
+**SERV is the reference.** Positive percentages mean fewer resources,
+cycles or bytes, or a higher clock rate or throughput. Each difference
+uses SERV's unrounded value as the denominator. Where SERV uses zero
+DSPs, we show counts only.
 
-**SERV is the reference (0%) in every row.** Positive percentages mean fewer
-resources, fewer cycles or a higher clock rate. Negative percentages mean the
-opposite. We divide each difference by SERV's value before rounding.
+- **Miser + MUL** enables the optional unsigned 16 × 16 multiplier.
+- **SERV** and **QERV** run RV32I with one-bit and four-bit datapaths.
+  **SERV + C** and **QERV + C** add the RV32IC decoder and instruction
+  fetch aligner. Each pair shares one executable per build.
 
-Each system has 1 KiB of reloadable instruction RAM, 1 KiB of data RAM and a
-16-bit output port. Core counts exclude memory and the loader. The results
-below use Yosys 0.72 and ten placement seeds per system.
+[GitHub Actions](https://github.com/kargeor/miser16-cpu/actions/workflows/benchmarks.yml)
+runs both benchmark jobs on pushes to `main`, pull requests and manual runs.
+Each job publishes a summary and keeps Markdown and JSON reports for seven days.
+
+| Run locally | What runs in Actions | Artifact |
+|---|---|---|
+| [`make compare-ci`](docs/machxo2.md#automated-benchmarks) | 240 MachXO2 routes, Artix-7 synthesis, 18 small C simulations and [eight regression checks](bench/ci.py) | `cpu-benchmarks` |
+| [`make coremark`](docs/coremark.md) | Six configurations × two build profiles × two seed sets in Verilator | `coremark-results` |
+
+The runners fetch pinned external sources into ignored directories.
+[CoreMark](docs/coremark.md#source-boundaries), [SERV and QERV](docs/machxo2.md#one-upstream-checkout)
+keep their upstream terms. The standalone CPU still needs only [`miser16cpu.v`](miser16cpu.v).
 
 ### MachXO2
 
-On the **LCMXO2-1200HC-6TG100C**, Miser used **8.0% fewer system LUT4s**
-and **1.8% fewer packed sites** than SERV with the default `area` settings.
-SERV reached the highest clock rate. All three met 25 MHz on every seed
-with nextpnr 0.11.1.
+Each FPGA system has 1 KiB of reloadable instruction RAM, 1 KiB of data
+RAM and a 16-bit output port. Core counts exclude memory and the loader.
+Both FPGA tables use Yosys 0.72 and medians over ten placement seeds.
 
-| Metric | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
-|---|---:|---:|---:|---:|---:|
-| Core LUT4s | 189 | 184 | **+2.6%** | 274 | −45.0% |
-| System LUT4s | 199 | 183 | **+8.0%** | 287 | −44.2% |
-| Packed sites | 221 | 217 | **+1.8%** | 329 | −48.9% |
-| Flip-flops | 166 | 45 | **+72.9%** | 195 | −17.5% |
-| Block RAMs | 5 | 3 | **+40.0%** | 5 | 0.0% |
-| Median Fmax (MHz) | 78.59 | 66.21 | **−15.7%** | 64.08 | −18.5% |
+On the **LCMXO2-1200HC-6TG100C**, all six configurations met 25 MHz on
+every seed. The optional multiplier uses fabric logic here, adding
+**675 system LUT4s**. Enabling compressed instructions adds 216 system
+LUT4s to SERV and 215 to QERV.
+
+| MachXO2 | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
+|---|---:|---:|---:|---:|---:|---:|
+| Core LUT4s | 189 | 184 (+2.6%) | 856 (−352.9%) | 274 (−45.0%) | 420 (−122.2%) | 502 (−165.6%) |
+| System LUT4s | 199 | 183 (+8.0%) | 858 (−331.2%) | 287 (−44.2%) | 415 (−108.5%) | 502 (−152.3%) |
+| Packed sites | 221 | 217 (+1.8%) | 928 (−319.9%) | 329 (−48.9%) | 449 (−103.2%) | 556 (−151.6%) |
+| Flip-flops | 166 | 45 (+72.9%) | 79 (+52.4%) | 195 (−17.5%) | 184 (−10.8%) | 213 (−28.3%) |
+| Block RAMs | 5 | 3 (+40.0%) | 3 (+40.0%) | 5 (0.0%) | 5 (0.0%) | 5 (0.0%) |
+| Median Fmax (MHz) | 78.59 | 66.21 (−15.7%) | 50.07 (−36.3%) | 64.08 (−18.5%) | 61.93 (−21.2%) | 61.26 (−22.0%) |
 
 Yosys counts LUT4s before packing. Packed sites include carry logic.
-All three use the same ABC settings. Two [Miser-specific rules](fpga/machxo2/area_map.v)
-map the logic selector to dedicated muxes and fold subtraction into the carry chain.
-These changes and the ABC settings cut Miser's packed logic from 277 to 217 sites.
-
-The lead depends on the mapping. With short adders in LUTs, SERV used five
-fewer sites than Miser. Native Yosys 0.63+194 tied the two at 220 sites with
-the default area settings.
+All six use the same ABC settings. Two [Miser-specific rules](fpga/machxo2/area_map.v)
+map the logic selector to dedicated muxes and fold subtraction into
+the carry chain. These changes and the ABC settings cut default Miser's
+packed logic from 277 to 217 sites.
 
 <details>
 <summary>Compare stock Yosys and alternative MachXO2 settings</summary>
 
-| Setting and metric | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
-|---|---:|---:|---:|---:|---:|
-| Stock system LUT4s | 212 | 243 | **−14.6%** | 297 | −40.1% |
-| Stock packed sites | 234 | 277 | **−18.4%** | 339 | −44.9% |
-| Stock median Fmax (MHz) | 86.97 | 67.96 | **−21.9%** | 70.48 | −19.0% |
-| ABC only, packed sites | 221 | 255 | **−15.4%** | 329 | −48.9% |
-| Short adders, packed sites | 208 | 213 | **−2.4%** | 310 | −49.0% |
+| Setting and metric | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
+|---|---:|---:|---:|---:|---:|---:|
+| Stock system LUT4s | 212 | 243 (−14.6%) | 899 (−324.1%) | 297 (−40.1%) | 412 (−94.3%) | 521 (−145.8%) |
+| Stock packed sites | 234 | 277 (−18.4%) | 969 (−314.1%) | 339 (−44.9%) | 446 (−90.6%) | 575 (−145.7%) |
+| Stock median Fmax (MHz) | 86.97 | 67.96 (−21.9%) | 51.32 (−41.0%) | 70.48 (−19.0%) | 71.83 (−17.4%) | 61.86 (−28.9%) |
+| ABC only, packed sites | 221 | 255 (−15.4%) | 961 (−334.8%) | 329 (−48.9%) | 449 (−103.2%) | 556 (−151.6%) |
+| Short adders, packed sites | 208 | 213 (−2.4%) | 923 (−343.8%) | 310 (−49.0%) | 421 (−102.4%) | 523 (−151.4%) |
 
-See [all four mappings](docs/machxo2.md#how-yosys-settings-affect-area)
-for both toolchains and the timing trade-offs.
+The lead depends on the mapping. With short adders in LUTs, SERV used
+five fewer sites than Miser. Native Yosys 0.63+194 tied the two at 220
+sites with the default area settings. See [all four mappings](docs/machxo2.md#how-yosys-settings-affect-area)
+for both toolchains.
 
 </details>
 
-### C workloads at the same clock
-
-Each CPU ran the [same C loops](bench/workload.c) in RTL simulation. We
-counted cycles from the start marker through the final output. For example,
-at 25 MHz, CRC-32 took 3.63 ms on Miser and 37.35 ms on SERV.
-
-| Workload (cycles) | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
-|---|---:|---:|---:|---:|---:|
-| CRC-16, 256 bytes | 1,244,994 | 29,559 | **+97.6%** | 370,282 | +70.3% |
-| CRC-32, 256 bytes | 933,816 | 90,850 | **+90.3%** | 280,204 | +70.0% |
-| Sum 128 × 32-bit words | 40,560 | 3,335 | **+91.8%** | 12,660 | +68.8% |
-
-Run `make compare` for the full comparison or `make compare-area` for area and timing.
-Use `make compare-area MAPPING=stock` for the baseline. Substitute `abc` or `short`
-to test the other settings. These commands fetch a pinned [SERV checkout](https://github.com/olofk/serv)
-under the ignored `build/` directory on first use. The [benchmark guide](docs/machxo2.md)
-covers dependencies, compiler settings, code sizes and per-seed timing.
-The three-pin UART demo uses a different circuit.
-
 ### Artix-7
 
-On the **Cmod A7-35T** (XC7A35T-CPG236-1), Miser used **17.7% fewer physical
-LUT positions** and **39.8% fewer slices** than SERV. Routed counts are
-medians across the ten nextpnr-xilinx placements.
+On the **Cmod A7-35T** (XC7A35T-CPG236-1), Miser used **17.7% fewer
+physical LUT positions** and **39.8% fewer slices** than SERV. Enabling
+MUL adds 19 synthesized system LUTs and one DSP48E1. Even with MUL,
+Miser uses 7.6% fewer routed LUT positions than SERV.
 
-| Metric | SERV (ref.) | Miser 16 CPU | Miser vs SERV | QERV | QERV vs SERV |
-|---|---:|---:|---:|---:|---:|
-| Core LUTs | 167 | 144 | **+13.8%** | 231 | −38.3% |
-| System LUTs | 178 | 146 | **+18.0%** | 244 | −37.1% |
-| Routed LUT positions | 178 | 146.5 | **+17.7%** | 268 | −50.6% |
-| Occupied slices | 85.5 | 51.5 | **+39.8%** | 117.5 | −37.4% |
-| Flip-flops | 150 | 45 | **+70.0%** | 175 | −16.7% |
-| RAMB18 blocks | 4 | 2 | **+50.0%** | 4 | 0.0% |
+| Artix-7 | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
+|---|---:|---:|---:|---:|---:|---:|
+| Core LUTs | 167 | 144 (+13.8%) | 162 (+3.0%) | 231 (−38.3%) | 359 (−115.0%) | 427 (−155.7%) |
+| System LUTs | 178 | 146 (+18.0%) | 165 (+7.3%) | 244 (−37.1%) | 349 (−96.1%) | 428 (−140.4%) |
+| Routed LUT positions | 178 | 146.5 (+17.7%) | 164.5 (+7.6%) | 268 (−50.6%) | 336.5 (−89.0%) | 428 (−140.4%) |
+| Occupied slices | 85.5 | 51.5 (+39.8%) | 58.5 (+31.6%) | 117.5 (−37.4%) | 132 (−54.4%) | 166.5 (−94.7%) |
+| Fabric flip-flops | 150 | 45 (+70.0%) | 47 (+68.7%) | 175 (−16.7%) | 168 (−12.0%) | 193 (−28.7%) |
+| RAMB18 blocks | 4 | 2 (+50.0%) | 2 (+50.0%) | 4 (0.0%) | 4 (0.0%) | 4 (0.0%) |
+| DSP48E1 blocks | 0 | 0 | 1 | 0 | 0 | 0 |
+| Logic-only Fmax (MHz) | 191.9 | 220.63 (+15.0%) | 213.985 (+11.5%) | 160.42 (−16.4%) | 175.195 (−8.7%) | 151.36 (−21.1%) |
 
 The first two rows count LUTs at synthesis. Routed positions count each
-physical LUT once even when two functions share it. This router version
-skips block RAM timing, so the reports cannot establish the maximum CPU clock.
-See the [Artix-7 comparison](docs/artix7.md) for the counter and ALU changes,
-both Yosys versions and the offline `make compare-artix7` setup.
+physical LUT once even when two functions share it. **Artix-7 timing is
+partial.** The [router skips block RAM and DSP paths](docs/artix7.md#timing-limits),
+so these estimates cannot establish the maximum CPU clock. See the
+[Artix-7 guide](docs/artix7.md) for both Yosys versions and the offline
+Docker setup for `make compare-artix7`. Artix-7 routing runs locally.
+
+### C workloads at the same clock
+
+The [same C loops](bench/workload.c) run on each configuration in RTL
+simulation. Both CRCs process 256 bytes. The sum adds 128 unsigned 32-bit
+words. Timing starts at the marker write and ends at the final result
+write. At 25 MHz, CRC-32 takes 3.63 ms on Miser and 37.35 ms on SERV.
+
+| Timed cycles | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
+|---|---:|---:|---:|---:|---:|---:|
+| CRC-16 | 1,244,994 | 29,559 (+97.6%) | 29,559 (+97.6%) | 370,282 (+70.3%) | 1,263,436 (−1.5%) | 388,724 (+68.8%) |
+| CRC-32 | 933,816 | 90,850 (+90.3%) | 90,850 (+90.3%) | 280,204 (+70.0%) | 955,844 (−2.4%) | 302,232 (+67.6%) |
+| Sum 128 words | 40,560 | 3,335 (+91.8%) | 3,335 (+91.8%) | 12,660 (+68.8%) | 41,074 (−1.3%) | 13,174 (+67.5%) |
+
+### Executable code size in bytes
+
+We count two bytes per Miser instruction and the linked `.text` section
+on RISC-V. These sizes exclude data, stacks and loader padding. All three
+loops use `-O2` and produce identical Miser binaries with and without
+`--mul` because none needs multiplication.
+
+| Code bytes | SERV (ref.) | Miser 16 CPU | Miser + MUL | QERV | SERV + C | QERV + C |
+|---|---:|---:|---:|---:|---:|---:|
+| CRC-16 | 148 | 102 (+31.1%) | 102 (+31.1%) | 148 (0.0%) | 108 (+27.0%) | 108 (+27.0%) |
+| CRC-32 | 148 | 192 (−29.7%) | 192 (−29.7%) | 148 (0.0%) | 116 (+21.6%) | 116 (+21.6%) |
+| Sum 128 words | 128 | 290 (−126.6%) | 290 (−126.6%) | 128 (0.0%) | 102 (+20.3%) | 102 (+20.3%) |
+
+Use `make compare` for the MachXO2 and C results, or `make compare-area`
+for hardware only. Add `MAPPING=stock`, `abc` or `short` to try the other
+settings. The [benchmark guide](docs/machxo2.md) covers prerequisites,
+compiler flags and per-seed timing. The three-pin UART demo uses a different circuit.
+
+### CoreMark per MHz and total score
+
+Run [`make coremark`](docs/coremark.md) to reproduce these unofficial RTL
+results. Each build passes the 2K performance and validation seeds.
+The performance run gives **CoreMark/MHz** as
+`iterations × 1,000,000 / timed cycles`. The projected total multiplies
+that rate by 25 for iterations per second at a common 25 MHz.
+
+These programs require **larger memories** than the routed systems above.
+They exceed the MachXO2-1200's on-chip capacity. The projections assume
+unchanged memory latency in cycles and are independent of the FPGA Fmax estimates.
+
+**Standard builds** use miser16cc 1.0 `-O1` and RV32 GCC 15.2.0 `-O3`.
+Enabling MUL more than doubles Miser's throughput per clock here.
+
+| CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
+|---|---:|---:|---:|---:|
+| SERV | 16,844 (ref.) | 0.024182 | 0.605 | 1.00× (ref.) |
+| Miser | 8,188 (+51.4%) | 0.349934 | 8.748 | 14.47× (+1,347.1%) |
+| Miser + MUL | 8,188 (+51.4%) | 0.714904 | 17.873 | 29.56× (+2,856.4%) |
+| QERV | 16,844 (0.0%) | 0.079379 | 1.984 | 3.28× (+228.3%) |
+| SERV + C | 11,968 (+28.9%) | 0.024040 | 0.601 | 0.99× (−0.6%) |
+| QERV + C | 11,968 (+28.9%) | 0.077876 | 1.947 | 3.22× (+222.0%) |
+
+**Size-optimized builds** add `--compact` for Miser and use GCC `-Os`.
+RV32IC needs 5,400 bytes, 26.8% less code than compact Miser. SERV and
+QERV both spend extra cycles fetching instructions that start halfway
+through a 32-bit word.
+
+| CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
+|---|---:|---:|---:|---:|
+| SERV | 8,136 (ref.) | 0.021189 | 0.530 | 1.00× (ref.) |
+| Miser | 7,380 (+9.3%) | 0.296792 | 7.420 | 14.01× (+1,300.7%) |
+| Miser + MUL | 7,194 (+11.6%) | 0.544852 | 13.621 | 25.71× (+2,471.3%) |
+| QERV | 8,136 (0.0%) | 0.069481 | 1.737 | 3.28× (+227.9%) |
+| SERV + C | 5,400 (+33.6%) | 0.021019 | 0.525 | 0.99× (−0.8%) |
+| QERV + C | 5,400 (+33.6%) | 0.067680 | 1.692 | 3.19× (+219.4%) |
+
+See the [CoreMark guide](docs/coremark.md) for memory sizes, iterations,
+compiler flags, CRCs and source verification. CoreMark is a registered
+trademark of EEMBC.
 
 ## Connect the core
 

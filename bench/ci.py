@@ -12,7 +12,7 @@ import machxo2
 
 OUT = machxo2.OUT / "ci"
 MAPPINGS = ("area", "stock", "abc", "short")
-CPUS = ("SERV", "Miser", "QERV")
+CPUS = ("SERV", "Miser", "MiserMul", "QERV", "SERV_C", "QERV_C")
 
 # Maximum Miser counts measured at 1626380 with the pinned tools.
 # A change in SERV's results must never conceal a regression in Miser.
@@ -56,7 +56,7 @@ def run_artix7():
     for cpu in CPUS:
         folder = root / "yowasp" / cpu
         records[cpu] = {label: artix7.mapped(folder, label) for label in ("core", "system")}
-        if records[cpu]["system"]["bram18"] != (2 if cpu == "Miser" else 4):
+        if records[cpu]["system"]["bram18"] != (4 if machxo2.CORES[cpu] else 2):
             sys.exit(f"Unexpected Artix-7 block RAM count for {cpu}")
     return records
 
@@ -79,9 +79,13 @@ def measurements(report):
             "Artix-7 system LUTs": xc["system"]["luts"],
             "Artix-7 flip-flops": xc["system"]["ff"],
             "Artix-7 RAMB18": xc["system"]["bram18"],
+            "Artix-7 DSP48E1": xc["system"]["dsp"],
         }
         for name in ("CRC16", "CRC32", "SUM32"):
             values[cpu][name + " cycles"] = area["workloads"][name]["cycles"][cpu]
+        size_key = machxo2.size_key(cpu)
+        for name, workload in area["workloads"].items():
+            values[cpu][name + " code bytes"] = workload[size_key]
     return values
 
 
@@ -92,6 +96,18 @@ def change(value, reference, higher=False):
     return f"{delta if higher else -delta:+.1%}"
 
 
+def comparison(values, higher=False):
+    """Format each value with its change vs SERV unless the baseline is zero."""
+    ref = values["SERV"]
+    fmt = ".2f" if higher else ",d"
+    cells = [f"{ref:{fmt}}"]
+    for cpu in CPUS[1:]:
+        value = values[cpu]
+        delta = f" ({change(value, ref, higher)})" if ref else ""
+        cells.append(f"{value:{fmt}}{delta}")
+    return " | ".join(cells)
+
+
 def summary(report):
     area = report["machxo2"]["area"]
     values = measurements(report)
@@ -100,31 +116,29 @@ def summary(report):
     lines = [
         "## Miser 16 CPU vs SERV and QERV", "",
         f"Revision `{report['revision']}` · {area['yosys']} · SERV `{area['serv']}`", "",
-        "SERV is the reference. Positive percentages mean fewer resources, fewer cycles or higher Fmax.", "",
-        "| Metric | SERV | Miser | Miser vs SERV | QERV | QERV vs SERV |",
-        "|---|---:|---:|---:|---:|---:|",
+        "Positive percentages mean fewer resources, cycles or code bytes, or higher Fmax than SERV.",
+        "Percentages are omitted when SERV uses zero blocks.", "",
+        "| Metric | SERV (ref.) | Miser | Miser + MUL | QERV | SERV + C | QERV + C |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for metric in values["SERV"]:
-        ref, miser, qerv = (values[cpu][metric] for cpu in CPUS)
-        higher = metric == "Median Fmax (MHz)"
-        fmt = ".2f" if higher else ",d"
-        lines.append(f"| {metric} | {ref:{fmt}} | {miser:{fmt}} | **{change(miser, ref, higher)}** "
-                     f"| {qerv:{fmt}} | {change(qerv, ref, higher)} |")
+        row = {cpu: values[cpu][metric] for cpu in CPUS}
+        lines.append(f"| {metric} | {comparison(row, higher=metric == 'Median Fmax (MHz)')} |")
     lines += [
         "", f"MachXO2 uses the area mapping on `{area['device']}`. Fmax covers internal paths only.",
         f"Artix-7 uses synthesis counts for `{artix7.PART}`. Placement and routing use the separate local Docker setup.",
-        "", f"RTL simulation at -O2 · {area['cc']} · {area['rvcc']}", "",
+        "", f"RTL simulation at -O2 · {area['cc']} · {area['rvcc']}",
+        "Code sizes exclude loader padding. SERV and QERV share one image per ISA (RV32I or RV32IC).", "",
         "### MachXO2 packed sites across mappings", "",
-        "| Mapping | SERV | Miser | Miser vs SERV | QERV | QERV vs SERV | Routes meeting 25 MHz |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Mapping | SERV (ref.) | Miser | Miser + MUL | QERV | SERV + C | QERV + C | Met 25 MHz |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for mode, data in report["machxo2"].items():
         systems = data["systems"]
-        ref, miser, qerv = (systems[cpu]["sites"] for cpu in CPUS)
+        sites = {cpu: systems[cpu]["sites"] for cpu in CPUS}
         passed = sum(systems[cpu]["met"] for cpu in CPUS)
         total = len(data["seeds"]) * len(CPUS)
-        lines.append(f"| {mode} | {ref} | {miser} | {change(miser, ref)} | {qerv} | {change(qerv, ref)} "
-                     f"| {passed}/{total} |")
+        lines.append(f"| {mode} | {comparison(sites)} | {passed}/{total} |")
     lines += ["", "### Miser regression checks", ""]
     lines.extend([f"- {error}" for error in failures] or [f"All {len(LIMITS)} limits passed."])
     return "\n".join(lines) + "\n", failures

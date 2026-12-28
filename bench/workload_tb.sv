@@ -3,7 +3,9 @@
 `timescale 1ns / 1ps  // 25 MHz
 `default_nettype none
 module workload_tb #(
-  parameter KIND = 0
+  parameter KIND       = 0,
+  parameter MUL        = 0,
+  parameter COMPRESSED = 0
 );
   reg clk = 0;
   reg rst = 1;
@@ -14,7 +16,9 @@ module workload_tb #(
   wire [15:0] word_out;
   wire write;
   compare #(
-    .KIND(KIND)
+    .KIND      (KIND),
+    .MUL       (MUL),
+    .COMPRESSED(COMPRESSED)
   ) dut (
     .clk     (clk),
     .rst     (rst),
@@ -34,8 +38,10 @@ module workload_tb #(
   initial begin
     if (!$value$plusargs("expected=%h", expected)) $fatal(1, "Missing expected result");
     need_high = $test$plusargs("wide");
-    if (KIND == 0) $readmemh("miser.hex", image);
-    else $readmemh("rv.hex", image);
+    if (COMPRESSED) $readmemh("rvc.hex", image);
+    else if (KIND != 0) $readmemh("rv.hex", image);
+    else if (MUL) $readmemh("mul.hex", image);
+    else $readmemh("miser.hex", image);
     for (integer pos = 0; pos < 512; pos++) begin
       index = pos;
       @(negedge clk);
