@@ -182,7 +182,7 @@ struct Linker {
       if (i.label >= 0 || i.pin || i.tab >= 0 || (i.mi.k != MI_ALU && i.mi.k != MI_LIT && i.mi.k != MI_CALL && !(i.mi.k == MI_JMP)) || (fit < 0 && (i.hot || (i.depth > 0 && O.maxsw == 0)))) { id[k] = uniq++; continue; }
       auto it = ids.find(i.mi); if (it == ids.end()) it = ids.emplace(i.mi, (int)ids.size()).first; id[k] = it->second;
     }
-    int n = (int)prog.size(); int bestlen = 0; double bestscore = 0; vector<int> bestpos;
+    int n = (int)prog.size(); int bestlen = 0; double bestscore = 0, bestcost = 0; vector<int> bestpos;
     vector<int> cur; for (int k = 0; k + 2 <= n; k++) if (id[k] < (1 << 20) && id[k + 1] < (1 << 20) && !ends(prog[k].mi)) cur.push_back(k);
     for (int len = 2; len <= 24 && !cur.empty(); len++) {
       std::unordered_map<string, vector<int>> occ;
@@ -212,7 +212,17 @@ struct Linker {
           taken.insert(p); use.push_back(p); cost += prog[p].w * pen; int c = (int)use.size(), save = c * w - (c + w + extra); if (save < 1) continue;
           double sc = fit < 0 ? save : std::min(save, std::max(fit, 1)) / (cost + 2.0); if (sc > bs * (1 + 1e-9)) { bs = sc; bu = use; }
         }
-        if (bs > bestscore * (1 + 1e-9) || (bs > 0 && bs == bestscore && !bestpos.empty() && bu[0] < bestpos[0])) { bestscore = bs; bestlen = len; bestpos = bu; }
+        if (bu.empty()) continue;
+        // In compact mode, equal savings favor fewer estimated call cycles.
+        // When fitting a fixed budget, the score already accounts for cost.
+        double tiecost = O.maxsw && fit < 0 ? cost : 0;
+        if (bestpos.empty() || bs > bestscore * (1 + 1e-9) ||
+            (bs == bestscore && std::tie(tiecost, bu[0]) < std::tie(bestcost, bestpos[0]))) {
+          bestscore = bs;
+          bestcost = tiecost;
+          bestlen = len;
+          bestpos = bu;
+        }
       }
       std::sort(nxt.begin(), nxt.end()); cur.swap(nxt);
     }
@@ -340,6 +350,17 @@ void link(vector<CFunc> &funcs, Output &out) {
   for (Sym *s : seen) if (s->is_func && s->io) L.keep.insert(L.lab(s));
   for (auto &i : L.prog) if (i.label < 0 && i.mi.k == MI_LIT && i.mi.sym && i.mi.sym->is_func) L.keep.insert(L.lab(i.mi.sym));
   L.bind();
+  // Different local variables can occupy the same RAM word in disjoint
+  // call frames. Compare their actual literals when sharing compact code.
+  // Function addresses and jump tables still depend on instruction layout.
+  if (O.maxsw) for (auto &item : L.prog) {
+    MI &m = item.mi;
+    if (item.label >= 0 || item.tab >= 0 || m.k != MI_LIT || !m.sym || m.sym->is_func) continue;
+    int address = (m.sym->addr + m.val) & 0xffff;
+    if (litwords(address) != 1) continue;
+    m.val = address;
+    m.sym = nullptr;
+  }
   { int k = 0; while (L.jumps() && k++ < 1000) {} }
   L.foldret();
   if (O.opt > 0) {

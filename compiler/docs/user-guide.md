@@ -99,7 +99,7 @@ The FPGA examples leave this optional counter disabled.
 |---|---|
 | `-O0` | quick compile, no inlining, no loop optimization |
 | `-O1` | default, also `-Os`: smallest code that is not slow. Repeated sequences become subroutines, except in loops |
-| `--compact` | with `-O1`: share sequences in loops too. Smallest and slower |
+| `--compact` | With `-O1`, share repeated sequences even inside loops. This can trade speed for a smaller program. |
 | `-O2` | fast code: more inlining, loops turned around, nothing shared. If the code then does not fit in `PW`, the parts that run least are shared until it does |
 | `--beam N` | search width of the code generator, default 24. `--beam 60` takes about twice as long and saves around half a percent; 8 to 16 is quicker |
 | `-I DIR`, `-D NAME[=VALUE]` | as usual |
@@ -183,6 +183,12 @@ Functions with more than the share `--hot` of all cycles are built for speed (`-
 for size, and the linker shares code in the least used places until the program fits.
 
 ## Writing small code
+
+Try `-O1 --compact` and compare the code size and cycle count with `-O1`.
+After assigning RAM addresses, the linker can share instructions that
+access different local variables at the same address in separate functions.
+When two choices save the same number of words, it favors the one with
+the lower estimated call overhead.
 
 - Use `int` and `unsigned`. Each 32-bit operation costs two to four times as much.
 - Pass at most three or four values, and keep few variables alive at once. Past that they move to memory, two words per access.

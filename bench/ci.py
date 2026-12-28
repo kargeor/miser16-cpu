@@ -14,7 +14,8 @@ OUT = machxo2.OUT / "ci"
 MAPPINGS = ("area", "stock", "abc", "short")
 CPUS = ("SERV", "Miser", "MiserMul", "QERV", "SERV_C", "QERV_C")
 
-# Maximum Miser counts measured at 1626380 with the pinned tools.
+# Hardware and cycle limits use 1626380. Size limits cover the optimized
+# compiler at -O2 and count each program before memory padding.
 # A change in SERV's results must never conceal a regression in Miser.
 LIMITS = {
     "MachXO2 core LUT4s": 184,
@@ -25,6 +26,9 @@ LIMITS = {
     "CRC16 cycles": 29559,
     "CRC32 cycles": 90850,
     "SUM32 cycles": 3335,
+    "CRC16 code bytes": 102,
+    "CRC32 code bytes": 192,
+    "SUM32 code bytes": 148,
 }
 
 

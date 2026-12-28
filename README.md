@@ -444,7 +444,7 @@ Each job publishes a summary and keeps Markdown and JSON reports for seven days.
 
 | Run locally | What runs in Actions | Artifact |
 |---|---|---|
-| [`make compare-ci`](docs/machxo2.md#automated-benchmarks) | 240 MachXO2 routes, Artix-7 synthesis, 18 small C simulations and [eight regression checks](bench/ci.py) | `cpu-benchmarks` |
+| [`make compare-ci`](docs/machxo2.md#automated-benchmarks) | 240 MachXO2 routes, Artix-7 synthesis, 18 small C simulations and [11 regression checks](bench/ci.py) | `cpu-benchmarks` |
 | [`make coremark`](docs/coremark.md) | Six configurations × two build profiles × two seed sets in Verilator | `coremark-results` |
 
 The runners fetch pinned external sources into ignored directories.
@@ -544,7 +544,12 @@ loops use `-O2` and produce identical Miser binaries with and without
 |---|---:|---:|---:|---:|---:|---:|
 | CRC-16 | 148 | 102 (+31.1%) | 102 (+31.1%) | 148 (0.0%) | 108 (+27.0%) | 108 (+27.0%) |
 | CRC-32 | 148 | 192 (−29.7%) | 192 (−29.7%) | 148 (0.0%) | 116 (+21.6%) | 116 (+21.6%) |
-| Sum 128 words | 128 | 290 (−126.6%) | 290 (−126.6%) | 128 (0.0%) | 102 (+20.3%) | 102 (+20.3%) |
+| Sum 128 words | 128 | 148 (−15.6%) | 148 (−15.6%) | 128 (0.0%) | 102 (+20.3%) | 102 (+20.3%) |
+
+The compiler now [prepares large constants before a 32-bit add](docs/machxo2.md#work-done-at-a-common-clock)
+so the low word's carry reaches the high word. This shrank the sum program
+from 290 to **148 bytes** and reduced its temporary RAM from 12 words to one.
+The savings come from input generation, outside the timed loop.
 
 Use `make compare` for the MachXO2 and C results, or `make compare-area`
 for hardware only. Add `MAPPING=stock`, `abc` or `short` to try the other
@@ -576,15 +581,15 @@ Enabling MUL more than doubles Miser's throughput per clock here.
 | QERV + C | 11,968 (+28.9%) | 0.077876 | 1.947 | 3.22× (+222.0%) |
 
 **Size-optimized builds** add `--compact` for Miser and use GCC `-Os`.
-RV32IC needs 5,400 bytes, 26.8% less code than compact Miser. SERV and
+RV32IC needs 5,400 bytes, 26.3% less code than compact Miser. SERV and
 QERV both spend extra cycles fetching instructions that start halfway
 through a 32-bit word.
 
 | CPU | Code bytes | CoreMark/MHz | Projected at 25 MHz | Throughput vs SERV |
 |---|---:|---:|---:|---:|
 | SERV | 8,136 (ref.) | 0.021189 | 0.530 | 1.00× (ref.) |
-| Miser | 7,380 (+9.3%) | 0.296792 | 7.420 | 14.01× (+1,300.7%) |
-| Miser + MUL | 7,194 (+11.6%) | 0.544852 | 13.621 | 25.71× (+2,471.3%) |
+| Miser | 7,326 (+10.0%) | 0.303294 | 7.582 | 14.31× (+1,331.3%) |
+| Miser + MUL | 7,160 (+12.0%) | 0.546863 | 13.672 | 25.81× (+2,480.8%) |
 | QERV | 8,136 (0.0%) | 0.069481 | 1.737 | 3.28× (+227.9%) |
 | SERV + C | 5,400 (+33.6%) | 0.021019 | 0.525 | 0.99× (−0.8%) |
 | QERV + C | 5,400 (+33.6%) | 0.067680 | 1.692 | 3.19× (+219.4%) |

@@ -9,8 +9,21 @@ static int twice(int x) { return x * 2; } static int inc(int x) { return x + 1; 
 static struct P add(struct P a, struct P b) { a.x += b.x; a.y += b.y; return a; }
 static struct Q pass(struct Q s) { s.l *= 2; s.p[1].x = 42; return s; }
 static int counter(void) { static int n = 10; return n++; }
+// These sibling functions can reuse a RAM slot. Shared code must still
+// access the correct local on every call and preserve the distinct tails.
+static __attribute__((noinline)) int first(int value) {
+  volatile int local = value;
+  return local + local + local + 1;
+}
+static __attribute__((noinline)) int second(int value) {
+  volatile int local = value;
+  return local + local + local + 2;
+}
 int main(void) {
   volatile int z = 0;
+  check(first(4 + z) == 13);
+  check(second(5 + z) == 17);
+  check(first(2 + z) == 7);
   check(sizeof(int) == 1); check(sizeof(long) == 2); check(sizeof(struct P) == 2); check(sizeof(struct Q) == 11); check(sizeof(arr) == 5); check(offsetof(struct Q, l) == 6);
   check(q.p[2].x == 5 && q.p[2].y == 6 && q.l == -70000L && q.c == 'q' && q.v.i == 7); check(arr[z] == 0 && arr[1] == 3 && arr[2] == 4 && arr[3] == 0 && arr[4] == 9);
   check(names[1 + z][2] == 'e'); check(m[2][3 - z] == 7 && m[z][1] == 2 && m[1][1] == 0); check(*ptr == 4 && ptr[-1] == 3 && ptr - arr == 2); check(text[1] == 'b' && text[2] == 0 && text[7] == 0); check(A + B + C == 27); check(common == 0);

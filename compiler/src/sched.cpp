@@ -376,6 +376,17 @@ struct Solver {
       case O_ADD: case O_SUB: case O_ADDC: case O_SUBC: case O_AND: case O_OR: case O_XOR: case O_LTS: case O_LTU: case O_MULLO: case O_MULHI: {
         if (nd.carry >= 0 && s.C != nd.carry) break;
         if ((nd.op == O_ADD || nd.op == O_SUB) && cb) break;
+        // Three-word literals end in an addition, which overwrites carry.
+        // Put the high half's constants on a stack before the low half runs.
+        if (carryuser[i] >= 0) {
+          bool waiting = false;
+          for (int arg : p.n[carryuser[i]].a) {
+            if (p.v[arg].words != 3 || copies(s, arg)) continue;
+            want(arg);
+            waiting = true;
+          }
+          if (waiting) break;
+        }
         int a = nd.a[0], b = nd.a[1];
         if (av && s.nd >= 2 && ((n == a && t == b) || (nd.comm && n == b && t == a))) {
           static const int code[][3] = {{O_ADD, 1, 0}, {O_SUB, 1, 1}, {O_ADDC, 1, 2}, {O_SUBC, 1, 3}, {O_AND, 0, 3}, {O_OR, 0, 4}, {O_XOR, 0, 5}, {O_LTS, 3, 1}, {O_LTU, 3, 3}};
@@ -491,12 +502,16 @@ struct Solver {
     memset(users, 0, sizeof users); memset(exitn, 0, sizeof exitn);
     defnode.assign(256, -1); carryuser.assign(256, -1); seqload.assign(NN, 0); kills.assign(NN, -1); homepush.assign(256, 0);
     loads[0] = loads[1] = all[0] = all[1] = 0;
+    bool preload = false;
     for (int i = 0; i < NN; i++) {
       const SNode &n = p.n[i]; all[i >> 6] |= 1ull << (i & 63);
       { map<int, int> cn; for (int a : n.a) { users[a][i >> 6] |= 1ull << (i & 63); cn[a]++; } for (auto &c : cn) if (c.second > 1 && n.op != O_STORE) dups.push_back({i, c.first, c.second - 1}); }
       if (n.res >= 0) defnode[n.res] = i;
       if (n.res2 >= 0) defnode[n.res2] = i;
-      if (n.carry >= 0) carryuser[n.carry] = i;
+      if (n.carry >= 0) {
+        carryuser[n.carry] = i;
+        for (int arg : n.a) if (p.v[arg].words == 3) preload = true;
+      }
       if (n.op == O_LOAD && n.ramload) loads[i >> 6] |= 1ull << (i & 63);
       float w = 1;
       if (n.op == O_LOAD) w = p.v[n.a[0]].virt ? 1.5f : 2; else if (n.op == O_MULLO || n.op == O_MULHI) w = 2; else if (n.op == O_STORE) w = 1.6f;
@@ -536,6 +551,9 @@ struct Solver {
     int limit = 40 + 8 * NN + 4 * (int)(p.D.size() + p.R.size() + p.need.size() + p.gD.size() + p.gR.size());
     pool.reserve(4096); pool.push_back({s, -1, MI{MI_ALU}});
     bucket.resize(64); bucket[0].push_back(0); seen.insert(hash(s));
+    // An early literal needs a place to wait on either stack. Give only
+    // those blocks extra search space to explore both placements.
+    if (preload) W *= 2;
     if (level) {
       lev.resize(NN + 1); lev[0].push_back({s.h, 0});
       for (int l = 0; l <= NN; l++) {
